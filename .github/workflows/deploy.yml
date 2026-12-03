@@ -4,12 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly: a new ffmpeg or dependency release can break the bot with no commit to trigger CI.
+    - cron: "17 5 * * 1"
   workflow_dispatch: {} # lets you re-run the deploy manually from the Actions tab —
     # handy right after reconnecting SSH access, so you can confirm it works without
     # needing a throwaway commit to main.
 
+# Read-only by default. Only the autoformat job below gets write access.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -27,17 +31,24 @@ jobs:
       matrix:
         # 3.11 is the floor and the version the server runs; newer ones catch deprecations
         # (and dependency wheels that stop installing) before an OS/Python upgrade does.
-        python-version: ["3.11", "3.12", "3.13"]
+        # ffmpeg is installed below so tests/test_ffmpeg_options.py can run the bot's real input
+        # flags against it (ffmpeg 9.1 rejects one of them outright; see constants.py).
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
-      - uses: actions/checkout@v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
       - name: System dependencies
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends --fix-missing libsodium-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends --fix-missing libsodium-dev xz-utils
+
+      - name: Install the latest ffmpeg (same installer production uses)
+        run: |
+          PREFIX="$HOME/.local" bash deploy/install_ffmpeg.sh || sudo apt-get install -y --no-install-recommends ffmpeg
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install Python dependencies
         run: |
@@ -48,27 +59,11 @@ jobs:
         run: ruff check musicbot/ tests/ bot.py
 
       - name: Format check (pull requests)
-        # Fork PRs can't push the auto-commit below (GITHUB_TOKEN is read-only for
-        # them regardless of the `permissions: contents: write` above), so this is
-        # the only real formatting gate they get — `ruff format` without `--check`
-        # always exits 0, so it can't fail a PR on its own.
+        # Pushes to main are formatted by the autoformat job instead, so this is the formatting
+        # gate for pull requests (`ruff format` without `--check` always exits 0, so it
+        # couldn't fail a PR on its own).
         if: github.event_name == 'pull_request'
         run: ruff format --check musicbot/ tests/ bot.py
-
-      - name: Auto-format with Ruff
-        if: github.event_name != 'pull_request' && matrix.python-version == '3.11'
-        run: ruff format musicbot/ tests/ bot.py
-
-      - name: Commit formatting changes
-        # Only on push: for pull_request (including from forks), GITHUB_TOKEN is
-        # read-only regardless of the `permissions: contents: write` declared
-        # above — GitHub enforces that restriction itself for fork PRs — so this
-        # step would just fail (or silently do nothing) on external contributions
-        # instead of committing anything.
-        if: github.event_name == 'push' && matrix.python-version == '3.11'
-        uses: stefanzweifel/git-auto-commit-action@v5
-        with:
-          commit_message: "style: auto-format python code with ruff"
 
       - name: Type check
         run: mypy musicbot/ bot.py
@@ -85,16 +80,85 @@ jobs:
         if: matrix.python-version == '3.11'
         run: pip-audit
 
+  autoformat:
+    # Needs write access, so it's its own job: the test matrix above stays read-only.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Auto-format with Ruff
+        run: |
+          pip install ruff
+          ruff format musicbot/ tests/ bot.py
+
+      - name: Commit formatting changes
+        uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v7.2.1
+        with:
+          commit_message: "style: auto-format python code with ruff"
+
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: ShellCheck the deploy scripts
+        # SC2034 is excluded: the setup_*.sh wrappers define variables (SERVICE_NAME, APP_DIR, ...)
+        # that the sourced _common.sh consumes, which shellcheck can't see without following the
+        # dynamic `source` path.
+        run: shellcheck -S warning -e SC2034 deploy/*.sh
+
+  ffmpeg-compat:
+    # The bot's real input flags run against ffmpeg itself. The distro's ffmpeg and the newest
+    # release can behave differently (8.0.x stalls stream start; 9.1 rejects an old option), so
+    # both are exercised, not just whichever one the test matrix happens to have.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ffmpeg: [distro, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install ffmpeg (${{ matrix.ffmpeg }})
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libsodium-dev xz-utils ffmpeg
+          if [ "${{ matrix.ffmpeg }}" = "latest" ]; then
+            PREFIX="$HOME/.local" bash deploy/install_ffmpeg.sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Show the ffmpeg under test
+        run: ffmpeg -version | head -n 1
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pytest
+
+      - name: ffmpeg flag tests
+        run: pytest -q tests/test_ffmpeg_options.py
+
   deploy:
     runs-on: ubuntu-latest
-    needs: ci
+    needs: [ci, shell, ffmpeg-compat]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     concurrency:
       group: deploy-production
       cancel-in-progress: false
     steps:
       - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
@@ -138,6 +202,10 @@ jobs:
             fi
             ~/musicbot/.venv/bin/pip install --upgrade pip "setuptools>=83.0.0" -q
             ~/musicbot/.venv/bin/pip install -r requirements.txt -q
+
+            # ffmpeg, the systemd unit and its egress-filter drop-in live outside the checkout;
+            # bring them in line with the repo (each step fails open, see the script).
+            bash deploy/apply_host_updates.sh
 
             sudo systemctl stop musicbot
             sudo systemctl daemon-reload
