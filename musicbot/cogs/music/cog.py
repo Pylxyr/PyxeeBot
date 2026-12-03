@@ -51,6 +51,7 @@ class MusicCog(
         self.now_playing_messages: dict[int, NowPlayingController] = {}
 
         self._warned_missing_cookiefile = False
+        self._ffmpeg_before_options: str | None = None
         self._ytdl_base_options: dict[str, Any] | None = None
         self._ytdl_variants: dict[tuple[bool, bool], dict[str, Any]] | None = None
 

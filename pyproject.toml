@@ -19,7 +19,8 @@ ignore_errors = true
 [[tool.mypy.overrides]]
 # discord.py's command decorators (@commands.command / @commands.hybrid_command) type
 # their callback parameter as a Union of two Concatenate-based Callables (see
-# discord.ext.commands.hybrid.CommandCallback). mypy 2.3.1 can't solve that ParamSpec
+# discord.ext.commands.hybrid.CommandCallback). mypy (2.3.1 originally; re-verified on 2.4.1, where removing this override still
+# produces 44 errors across these six files) can't solve that ParamSpec
 # unification against an actual bound Cog method and falls back to `Never`, producing
 # an [arg-type] false positive on essentially every command definition in these
 # modules — confirmed by it firing on commands untouched by any recent change, not

@@ -10,10 +10,15 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 import discord
 
 from musicbot.cogs.music.constants import (
+    EARLY_END_MAX_RETRIES,
+    EARLY_END_MIN_DURATION_SECONDS,
+    LoopMode,
+    STALL_GRACE_SECONDS,
+    STALL_POLL_SECONDS,
     STREAM_URL_REFRESH_AGE_SECONDS,
     VOICE_RECONNECT_ATTEMPTS,
-    LoopMode,
 )
+from musicbot.cogs.music._source import FirstPacketSource
 from musicbot.cogs.music.models import Track
 
 if TYPE_CHECKING:
@@ -80,6 +85,9 @@ class GuildPlayer:
         # Set by skip() when the current track is still being prepared (nothing is playing yet,
         # so there is nothing to stop); the loop honours it just before playback would start.
         self._skip_pending = False
+        # Set by _stop_voice() so the loop can tell an intentional stop (skip/seek/stop) from
+        # ffmpeg dying on its own.
+        self._interrupted = False
 
     @classmethod
     async def create(
@@ -175,6 +183,19 @@ class GuildPlayer:
             elapsed -= now - self._pause_started
         return max(0.0, elapsed)
 
+    def _stop_voice(self) -> None:
+        """Stop the current audio on purpose (as opposed to it ending or failing by itself)."""
+        self._interrupted = True
+        if self.voice_client:
+            self.voice_client.stop()
+
+    @staticmethod
+    def _ended_prematurely(track: Track, resume_offset: int, played_seconds: float) -> bool:
+        if track.duration < EARLY_END_MIN_DURATION_SECONDS:  # live streams / unknown length
+            return False
+        expected = track.duration - resume_offset
+        return played_seconds < expected - max(10.0, 0.1 * expected)
+
     def set_announce_channel(self, channel_id: int) -> None:
         self.announce_channel_id = channel_id
 
@@ -192,7 +213,7 @@ class GuildPlayer:
         await self._cancel_near_end_task()
         await self._cancel_np_refresh_task()
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self.voice_client.stop()
+            self._stop_voice()
         self.current = None
 
     def play_previous(self) -> bool:
@@ -207,7 +228,7 @@ class GuildPlayer:
             self.rewind_requested = True
         self.next_event.set()
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self.voice_client.stop()
+            self._stop_voice()
         return True
 
     def seek(self, position_seconds: int) -> bool:
@@ -232,7 +253,7 @@ class GuildPlayer:
         self._insert_track(track, front=True)
         self.rewind_requested = True
         self.next_event.set()
-        self.voice_client.stop()
+        self._stop_voice()
         return True
 
     def set_volume(self, volume_percent: int) -> bool:
@@ -269,7 +290,7 @@ class GuildPlayer:
 
     def skip(self) -> bool:
         if self.voice_client and (self.voice_client.is_playing() or self.voice_client.is_paused()):
-            self.voice_client.stop()
+            self._stop_voice()
             return True
         if self.current is not None:
             # Popped from the queue but not audible yet (still resolving / starting ffmpeg).
@@ -513,10 +534,19 @@ class GuildPlayer:
                             )
                         _loop.call_soon_threadsafe(_finished.set)
 
+                    def _mark_audio_started(_offset: int = resume_offset, _epoch: int = epoch) -> None:
+                        # Runs on discord.py's player thread when the first packet is read; the
+                        # epoch guard keeps a late callback from touching a newer track's clock.
+                        if _epoch == self._epoch and self.current is not None:
+                            self.started_at = time.monotonic() - _offset
+
+                    self._interrupted = False
                     self.started_at = time.monotonic() - resume_offset
                     self._pause_started = self._total_paused = 0.0
                     try:
-                        voice_client.play(source, after=after_playback)
+                        voice_client.play(
+                            FirstPacketSource(source, _mark_audio_started), after=after_playback
+                        )
                     except BaseException:
                         source.cleanup()
                         self.started_at = 0.0
@@ -540,14 +570,75 @@ class GuildPlayer:
                         self.np_refresh_task = asyncio.create_task(self._auto_refresh_np_loop())
 
                     self.bot.dispatch("musicbot_track_started", self.guild, self.current)
-                    await finished.wait()
+                    while not finished.is_set():
+                        try:
+                            await asyncio.wait_for(finished.wait(), timeout=STALL_POLL_SECONDS)
+                        except TimeoutError:
+                            # ffmpeg can wedge without exiting (the stream goes silent and the
+                            # reconnect logic never fires). A track that is still "playing" a
+                            # minute after it should have ended is stuck: stop it so the queue moves.
+                            current = self.current
+                            if (
+                                current is not None
+                                and current.duration > 0
+                                and not self._pause_started
+                                and self.elapsed_seconds
+                                > current.duration - resume_offset + STALL_GRACE_SECONDS
+                            ):
+                                self.logger.warning(
+                                    "Track overran its duration by >%ss; stopping it.", STALL_GRACE_SECONDS
+                                )
+                                self._stop_voice()
+                                self._interrupted = False  # the stall is a failure, not a user action
 
                     await self._cancel_near_end_task()
                     await self._cancel_np_refresh_task()
+                    played_seconds = self.elapsed_seconds
+                    interrupted = self._interrupted
+                    self._interrupted = False
                     played_track = self.current
                     self.current = None
                     self.started_at = self._pause_started = self._total_paused = 0.0
                     self.skip_votes.clear()
+
+                    if (
+                        played_track
+                        and not interrupted
+                        and not self.rewind_requested
+                        and epoch == self._epoch
+                        and self._ended_prematurely(played_track, resume_offset, played_seconds)
+                    ):
+                        if played_track.early_end_retries < EARLY_END_MAX_RETRIES:
+                            played_track.early_end_retries += 1
+                            resume_at = int(resume_offset + played_seconds)
+                            self.logger.warning(
+                                "Stream for %r ended after %.0fs of %ss (attempt %s/%s); re-resolving and resuming at %ss.",
+                                played_track.title,
+                                played_seconds,
+                                played_track.duration,
+                                played_track.early_end_retries,
+                                EARLY_END_MAX_RETRIES,
+                                resume_at,
+                            )
+                            # Continue from (just before) where it died, on a fresh stream URL.
+                            played_track.start_offset = (
+                                max(0, resume_at - 1) if played_seconds > 3 else resume_offset
+                            )
+                            played_track.stream_url = ""
+                            played_track.resolved_at = 0.0
+                            self._insert_track(played_track, front=True)
+                        else:
+                            self.bot.dispatch(
+                                "musicbot_track_skipped_error",
+                                self.guild,
+                                played_track,
+                                "The stream kept ending early, skipping.",
+                            )
+                            played_track.early_end_retries = 0
+                        self.bot.dispatch("musicbot_queue_updated", self.guild)
+                        continue
+                    if played_track:
+                        played_track.early_end_retries = 0
 
                     if played_track and not self.rewind_requested:
                         self.history.append(played_track)

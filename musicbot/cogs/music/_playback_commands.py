@@ -15,7 +15,7 @@ from musicbot.cogs.music.constants import (
     LOOP_LABELS,
     NOW_PLAYING_TIMEOUT_SECONDS,
 )
-from musicbot.cogs.music.models import NowPlayingController
+from musicbot.cogs.music.models import NowPlayingController, safe_link_url
 
 
 async def _edit_status(
@@ -91,7 +91,7 @@ class PlaybackCommandsMixin(MusicCogBase):
         embed = discord.Embed(title="Jumped to Position", colour=EMBED_COLOUR)
         embed.add_field(
             name="Now Up Next",
-            value=f"[{discord.utils.escape_markdown(target.title)}]({target.webpage_url})",
+            value=f"[{discord.utils.escape_markdown(target.title)}]({safe_link_url(target.webpage_url)})",
             inline=False,
         )
         embed.add_field(name="Position", value=f"`{position}`", inline=True)
@@ -183,7 +183,7 @@ class PlaybackCommandsMixin(MusicCogBase):
             limit = self.bot.settings.max_queue_size_per_user
             suffix += f" Stopped at your `{limit}`-track per-user limit."
         result = (
-            f"Queued [{tracks[0].escaped_title}]({tracks[0].webpage_url}).{suffix}"
+            f"Queued [{tracks[0].escaped_title}]({safe_link_url(tracks[0].webpage_url)}).{suffix}"
             if added == 1
             else f"Queued `{added}` tracks.{suffix}"
         )
@@ -236,7 +236,7 @@ class PlaybackCommandsMixin(MusicCogBase):
         await self._refresh_now_playing_message(context.guild.id)
         await _edit_status(
             fetch_msg,
-            f"Queued next: [{track.escaped_title}]({track.webpage_url}).",
+            f"Queued next: [{track.escaped_title}]({safe_link_url(track.webpage_url)}).",
             suppress=not player.show_link_previews,
         )
 

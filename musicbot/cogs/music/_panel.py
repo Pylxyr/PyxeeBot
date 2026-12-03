@@ -16,7 +16,7 @@ from musicbot.cogs.music.constants import (
     NOW_PLAYING_TIMEOUT_SECONDS,
     NP_REFRESH_DEBOUNCE_SECONDS,
 )
-from musicbot.cogs.music.models import NowPlayingController, format_requester
+from musicbot.cogs.music.models import NowPlayingController, format_requester, safe_link_url
 from musicbot.cogs.music.player import GuildPlayer
 from musicbot.cogs.music.views import NowPlayingView
 
@@ -75,7 +75,7 @@ class NPanelMixin(MusicCogBase):
 
         embed.set_author(name=f"♪  Now Playing  ·  {'⏸  paused' if is_paused else '▶  playing'}")
         embed.description = (
-            f"**[{track.escaped_title}]({track.webpage_url})**\n"
+            f"**[{track.escaped_title}]({safe_link_url(track.webpage_url)})**\n"
             f"{track.escaped_uploader}  ·  `{track.duration_label}`\n\n"
             f"{self._format_progress_bar(player.elapsed_seconds, track.duration)}"
         )

@@ -65,8 +65,18 @@ def _swap_cookies_file(target: Path, backup: Path, new_content: str) -> None:
         with contextlib.suppress(OSError):
             backup.chmod(0o600)
     tmp = target.with_suffix(target.suffix + ".tmp")
-    tmp.write_text(new_content, encoding="utf-8")
-    tmp.chmod(0o600)
+    # Created 0600 up front (and fchmod'd in case a stale .tmp already exists with looser
+    # permissions): write_text() followed by chmod() left the session cookies readable under
+    # the default umask for the instant in between.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(new_content)
+    finally:
+        if fd != -1:
+            os.close(fd)
     os.replace(tmp, target)
 
 
@@ -102,6 +112,46 @@ class AdminCog(commands.Cog):
     async def ping(self, context: GuildContext) -> None:
         latency_ms = round(self.bot.latency * 1000)
         await context.send(f"Pong. `{latency_ms}ms`")
+
+    @commands.hybrid_command(name="privacy")
+    @commands.cooldown(1, 10, commands.BucketType.user)
+    async def privacy(self, context: commands.Context) -> None:  # type: ignore[type-arg]
+        days = self.bot.settings.history_retention_days
+        kept = f"for {days} days" if days > 0 else "until the server removes the bot"
+        await context.send(
+            "**What I store about you**\n"
+            f"- Your Discord user ID next to each track you requested (play history), kept {kept}.\n"
+            "- Your ID on tracks in a restored queue, and as the owner of any saved playlist you made.\n"
+            "I don't store message text beyond commands I act on, and everything for a server is "
+            "deleted when I'm removed from it.\n"
+            f"Run `{context.clean_prefix}forgetme` to erase your data from every server.",
+            ephemeral=True,
+        )
+
+    @commands.hybrid_command(name="forgetme")
+    @commands.cooldown(1, 30, commands.BucketType.user)
+    async def forgetme(self, context: commands.Context, confirm: str = "") -> None:  # type: ignore[type-arg]
+        if confirm.strip().lower() != "confirm":
+            await context.send(
+                "This permanently deletes your play history and detaches your ID from queued tracks and "
+                f"playlists you created, on every server. Run `{context.clean_prefix}forgetme confirm` to proceed.",
+                ephemeral=True,
+            )
+            return
+        counts = await self.bot.database.delete_user_data(context.author.id)
+        # Tracks already sitting in a live queue still carry the ID in memory.
+        music = _music_cog(self.bot)
+        if music is not None:
+            for player in music.players.values():
+                for track in (*player.queue, *player.history, *filter(None, (player.current,))):
+                    if track.requester_id == context.author.id:
+                        track.requester_id = 0
+                        track.invalidate_escaped_cache()
+        await context.send(
+            f"Done. Removed `{counts.get('play_history', 0)}` play-history entries and detached your ID from "
+            f"`{counts.get('queued_tracks', 0)}` queued tracks and `{counts.get('playlists', 0)}` playlists.",
+            ephemeral=True,
+        )
 
     @commands.hybrid_command(name="stay")
     @commands.guild_only()
@@ -239,7 +289,10 @@ class AdminCog(commands.Cog):
 
         try:
             await context.author.send(
-                "Reply here with the new `cookies.txt` within 5 minutes, or reply `cancel`."
+                "Reply here with the new `cookies.txt` within 5 minutes, or reply `cancel`.\n"
+                "⚠️ Cookies are login credentials, and an attachment stays on Discord's servers. Use a "
+                "throwaway account rather than your main one, and delete your message once I confirm. "
+                "Copying the file to the server over SSH avoids sending it through Discord at all."
             )
         except discord.Forbidden:
             await self._send(context, "I can't DM you — check your privacy settings.", ephemeral=True)
@@ -314,7 +367,9 @@ class AdminCog(commands.Cog):
             error = str(exc)
 
         if ok:
-            await context.author.send("✅ Cookies replaced and verified working.")
+            await context.author.send(
+                "✅ Cookies replaced and verified working. You can delete your upload message now."
+            )
             return
 
         with contextlib.suppress(OSError):

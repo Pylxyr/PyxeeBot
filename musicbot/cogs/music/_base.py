@@ -28,6 +28,7 @@ class MusicCogBase(commands.Cog):
     _player_create_locks: dict[int, asyncio.Lock]
     now_playing_messages: dict[int, NowPlayingController]
     _warned_missing_cookiefile: bool
+    _ffmpeg_before_options: str | None
     _ytdl_base_options: dict[str, Any] | None
     _ytdl_variants: dict[tuple[bool, bool], dict[str, Any]] | None
     _ytdl_executor: ThreadPoolExecutor

@@ -5,7 +5,7 @@ import random
 import discord
 from discord.ext import commands
 
-from musicbot.cogs.music.models import format_requester
+from musicbot.cogs.music.models import format_requester, safe_link_url
 from musicbot.cogs.music._base import MusicCogBase
 from musicbot.cogs.music._context import GuildContext
 from musicbot.cogs.music.constants import EMBED_COLOUR
@@ -22,7 +22,7 @@ class QueueCommandsMixin(MusicCogBase):
             await context.send("No tracks have been played this session.")
             return
         lines = [
-            f"`{i}.` [{t.escaped_title}]({t.webpage_url}) `[{t.duration_label}]` — "
+            f"`{i}.` [{t.escaped_title}]({safe_link_url(t.webpage_url)}) `[{t.duration_label}]` — "
             f"{format_requester(context.guild, t.requester_id, show_mentions=player.show_mentions if player else False)}"
             for i, t in enumerate(reversed(hist), start=1)
         ]

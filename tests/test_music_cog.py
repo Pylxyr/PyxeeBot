@@ -170,3 +170,21 @@ def test_leave_is_restricted_to_djs_only_while_24_7_is_on(
             cog._ytdl_executor.shutdown(wait=False)
 
     asyncio.run(main())
+
+
+def test_explicit_null_title_falls_back_to_the_placeholder(settings: types.SimpleNamespace) -> None:
+    """dict.get(key, default) only applies to a *missing* key; yt-dlp can return `title: None`,
+    which used to reach a NOT NULL column and `_escape_md()`."""
+    FakeYDL.on_extract = staticmethod(  # type: ignore[assignment]
+        lambda q: {"url": "http://8.8.8.8/s", "webpage_url": q, "title": None, "duration": 5}
+    )
+
+    async def main() -> str:
+        cog = _cog(settings)
+        try:
+            tracks, _ = await cog._extract_tracks("https://example.com/watch?v=1", requester_id=1)
+            return tracks[0].title
+        finally:
+            cog._ytdl_executor.shutdown(wait=False)
+
+    assert asyncio.run(main()) == "Unknown title"

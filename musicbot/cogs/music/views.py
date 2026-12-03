@@ -17,7 +17,7 @@ from musicbot.cogs.music.constants import (
     SEARCH_SELECTION_PAGE_SIZE,
     SEARCH_SELECTION_TIMEOUT_SECONDS,
 )
-from musicbot.cogs.music.models import Track, format_requester
+from musicbot.cogs.music.models import Track, format_requester, safe_link_url
 
 if TYPE_CHECKING:
     from musicbot.cogs.music._base import MusicCogBase
@@ -261,7 +261,7 @@ class QueueView(discord.ui.View):
                 guild, track.requester_id, show_mentions=self.player.show_mentions
             )
             lines.append(
-                f"`{prefix}` [{track.escaped_title}]({track.webpage_url}) `[{duration}]` — {requester_label}"
+                f"`{prefix}` [{track.escaped_title}]({safe_link_url(track.webpage_url)}) `[{duration}]` — {requester_label}"
             )
         embed.description = "\n".join(lines) if lines else "Nothing queued."
 

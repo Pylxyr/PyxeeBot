@@ -6,6 +6,7 @@ from discord.ext import commands
 from musicbot.cogs.music._base import MusicCogBase
 from musicbot.cogs.music._context import _CURRENT_GUILD_ID, GuildContext
 from musicbot.cogs.music.constants import SEARCH_SELECTION_LIMIT
+from musicbot.cogs.music.models import safe_link_url
 
 
 class SearchCommandsMixin(MusicCogBase):
@@ -48,6 +49,6 @@ class SearchCommandsMixin(MusicCogBase):
         self._kick_pipeline(context.guild.id)
         await self._refresh_now_playing_message(context.guild.id)
         await context.send(
-            f"Queued [{discord.utils.escape_markdown(selected.title)}]({selected.webpage_url}).",
+            f"Queued [{discord.utils.escape_markdown(selected.title)}]({safe_link_url(selected.webpage_url)}).",
             suppress_embeds=not player.show_link_previews,
         )

@@ -62,6 +62,24 @@ class CommandHelpersMixin(MusicCogBase):
     async def _join_for_context(self, context: GuildContext) -> GuildPlayer:
         channel = await self._ensure_author_voice(context)
         player = await self._get_player(context.guild)
+        # Don't let anyone in another voice channel yank the bot away from people who are
+        # listening to it. A DJ / Manage Server member can still move it deliberately.
+        playing_in = (
+            player.voice_client.channel
+            if player.voice_client and player.voice_client.is_connected()
+            else None
+        )
+        if (
+            playing_in is not None
+            and playing_in.id != channel.id
+            and (player.current or player.queue)
+            and self._voice_humans(playing_in)
+            and not await self._is_dj(context.author)
+        ):
+            raise commands.BadArgument(
+                f"I'm already playing for listeners in {playing_in.mention}. "
+                "Join that channel, or ask a DJ to move me."
+            )
         self._remember_channel(player, context.channel)
         await player.connect(channel)
         return player
@@ -129,6 +147,8 @@ class CommandHelpersMixin(MusicCogBase):
             player.skip_votes.clear()
             player.skip()
             return "Skipped the current track."
+        # Votes from people who have since left the channel no longer count.
+        player.skip_votes &= {m.id for m in self._voice_humans(player.voice_client.channel)}
         player.skip_votes.add(member.id)
         needed = self._required_skip_votes(player)
         current_votes = len(player.skip_votes)

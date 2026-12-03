@@ -74,7 +74,7 @@ cd ~/musicbot
 | Google Cloud | `bash deploy/setup_gcp.sh` | Checks the VM's region against Always Free eligibility (`us-west1`/`us-central1`/`us-east1`); warns about the 1 GB/month egress cap and the network-tier and boot-disk gotchas that void the free tier |
 | Anything else | `bash deploy/setup.sh` | Just the shared installer |
 
-All three share one installer (`deploy/_common.sh`). `APP_DIR` is wherever you cloned the repo, so the folder name doesn't matter. On hosts with ≤2 GB RAM a 1 GB swap file is added, since a yt-dlp/ffmpeg burst can otherwise get an SSH session OOM-killed. Deno is installed from a pinned release and its SHA-256 is verified before it is placed in `/usr/local/bin`, and the generated `.env` is created owner-readable only (`chmod 600`).
+All three share one installer (`deploy/_common.sh`). `APP_DIR` is wherever you cloned the repo, so the folder name doesn't matter. On hosts with ≤2 GB RAM a 1 GB swap file is added, since a yt-dlp/ffmpeg burst can otherwise get an SSH session OOM-killed. ffmpeg is installed from the newest release-branch static build (SHA-256 verified; apt is only the fallback), and Deno is installed from a pinned release whose SHA-256 is verified before it is placed in `/usr/local/bin`, and the generated `.env` is created owner-readable only (`chmod 600`).
 
 ### Manual setup
 
@@ -201,7 +201,8 @@ Settings are read from `.env`; every value except `DISCORD_TOKEN` has a default.
 | `YTDLP_JS_RUNTIME_PATH` | — | Path to a JS runtime binary, for sites requiring JS signature decryption. If unset, yt-dlp auto-detects a `deno` binary on `PATH` — the setup wizards install Deno system-wide for exactly this. Only set this to pin a different runtime/path (e.g. Node) instead |
 | `YTDLP_CACHE_DIR` | `data/ytdlp-cache` | Where yt-dlp keeps the player JS and solved challenges. Must be writable; the default sits under `data/`, which the systemd unit allows (the default `~/.cache` is read-only there, making every extraction cold) |
 | `SYNC_SLASH_COMMANDS` | `false` | Sync slash commands to Discord at startup. Owners can also run `!sync` on demand |
-| `OPUS_BITRATE_KBPS` | `64` | Opus encoding bitrate (64–256) |
+| `HISTORY_RETENTION_DAYS` | `180` | Delete play history (which records who requested what) after this many days; `0` keeps it until the bot leaves the server. Everything stored for a server is deleted when the bot is removed from it |
+| `OPUS_BITRATE_KBPS` | `64` | Fallback Opus bitrate (64–256), used only when the source doesn't report its own bitrate; otherwise the bot matches the source's bitrate (clamped to 64–256) |
 | `NP_AUTO_REFRESH` | `false` | Auto-refresh the now-playing panel on a timer |
 | `NP_AUTO_REFRESH_INTERVAL` | `30` | Auto-refresh interval in seconds |
 | `ERROR_ANNOUNCE` | `true` | Post playback errors to the announce channel |
@@ -286,17 +287,24 @@ Default prefix is `!` (change per server with `!setprefix`). "DJ" means the conf
 | `!stats` | — | Show bot process stats: versions, guild count, voice connections, RSS, latency (owner only) |
 | `!refreshcookies` | — | Replace the yt-dlp cookies file by DM; the new file is live-tested and rolled back on failure (owner only) |
 | `!ping` | — | Check gateway latency |
+| `!privacy` | — | Show what the bot stores about you and for how long |
+| `!forgetme` | `confirm` | Erase your play history and detach your ID from queued tracks and playlists you created, on every server |
 | `!commands` | `cmds` | Open the command help menu |
 
 ---
 
 ## Security notes
 
-- **Private addresses are blocked.** Any `http(s)` URL — user-supplied, taken from a playlist, or returned by yt-dlp as a stream URL — must resolve only to public addresses, so users can't aim the bot at `localhost`, your LAN or cloud metadata endpoints. Set `ALLOW_PRIVATE_URLS=true` only if you need to play from a LAN stream server. Redirects followed inside yt-dlp/ffmpeg and DNS rebinding are not covered by this check.
+- **Private addresses are blocked.** Any `http(s)` URL — user-supplied, taken from a playlist, or returned by yt-dlp as a stream URL — must resolve only to public addresses, so users can't aim the bot at `localhost`, your LAN or cloud metadata endpoints. Set `ALLOW_PRIVATE_URLS=true` only if you need to play from a LAN stream server. Redirects followed inside yt-dlp/ffmpeg and DNS rebinding are not covered by this check — the network egress filter below is what covers them. The check is scheme-aware: `ftp://` and other non-http(s) schemes are refused outright.
 - **Mentions are restricted.** The bot can mention users (for the opt-in requester tags) but never `@everyone`, `@here` or roles, so a track title can't ping a server.
 - **Owner-only commands** (`!stats`, `!refreshcookies`) are limited to `BOT_OWNERS` and the application/team owners.
-- **Cookies.** `!refreshcookies` takes a Netscape cookies file by DM, tests it with a live extraction, and rolls back (or removes the new file if there was none) when the test fails. `cookies.txt*` is git-ignored.
-- **Secrets.** `.env` is git-ignored and created `chmod 600` by the setup scripts; the systemd unit runs with no capabilities and a read-only home.
+- **Cookies.** `!refreshcookies` takes a Netscape cookies file by DM, tests it with a live extraction, and rolls back (or removes the new file if there was none) when the test fails. `cookies.txt*` is git-ignored. Cookies are login credentials and the attachment stays on Discord's servers, so use a throwaway account and delete the upload afterwards — or copy the file to the server over SSH instead.
+- **Secrets.** `.env` is git-ignored and created `chmod 600` by the setup scripts. The bot token and Last.fm key are removed from the process environment after startup, so ffmpeg and Deno (which parse untrusted input) don't inherit them, and they never appear in `repr(settings)`. `data/`, `logs/` and the cache are created `0700`, and the unit sets `UMask=0077`.
+- **systemd sandbox.** The unit runs with no capabilities, a read-only home, `~/.ssh` and common cloud-credential directories hidden, a syscall filter, private `/dev`, restricted address families and namespaces (`systemd-analyze security --offline` exposure 3.8 → 1.7).
+- **Network egress filter.** The URL check above only sees the URL a user typed; a playlist served from a public host can still tell ffmpeg to fetch internal HTTP URLs (reproduced on ffmpeg 6.1 and 8.1). `deploy/egress_filter.sh` installs a systemd drop-in that denies the bot's whole process tree loopback, private, link-local (cloud metadata) and CGNAT addresses, allow-listing the resolvers in `/etc/resolv.conf`. It probes DNS and HTTPS under the filter and removes itself if that fails, and it is skipped when `ALLOW_PRIVATE_URLS=true`. Delete `/etc/systemd/system/musicbot.service.d/10-egress-filter.conf` to disable it.
+- **Stored user data.** Play history records the Discord user ID of whoever requested each track. It is deleted after `HISTORY_RETENTION_DAYS` (default 180), everything stored for a server is deleted when the bot leaves it, and users can run `!privacy` and `!forgetme`. SQLite `secure_delete` is on so erased rows are overwritten.
+- **Voice channel protection.** A member in another voice channel can't use `!play`/`!join` to pull the bot away from people who are listening; DJs and Manage Server members still can.
+- **ffmpeg.** `deploy/install_ffmpeg.sh` installs the newest release-branch static build (checksum-verified, x86-64 or ARM64) because the distro package can be unusable: measured with the bot's real flags, ffmpeg 8.0.x (Ubuntu 26.04) stalls ~1.9 s at the start of every stream. The bot also detects 8.0.x at startup and adapts, and `-rw_timeout` makes ffmpeg reconnect instead of hanging when a connection goes silent. The CI deploy job re-applies ffmpeg, the unit and the egress filter via `deploy/apply_host_updates.sh`.
 
 ---
 
@@ -327,12 +335,15 @@ PyxeeBot/
 ├── bot.py                          # Entry point
 ├── requirements.txt
 ├── pyproject.toml                  # ruff, mypy and pytest config
-├── .github/workflows/deploy.yml    # CI: lint → format → mypy → pytest → pip-audit → SSH deploy
+├── .github/workflows/deploy.yml    # CI: lint → mypy → pytest (py3.11–3.15) → pip-audit, shellcheck, ffmpeg compat (distro + latest) → SSH deploy
 ├── deploy/
 │   ├── _common.sh                  # Shared install engine (sourced by the setup scripts)
 │   ├── setup_oracle.sh             # Setup wizard: Oracle Cloud
 │   ├── setup_gcp.sh                # Setup wizard: Google Cloud
 │   ├── setup.sh                    # Setup wizard: any other Ubuntu/Debian VPS
+│   ├── install_ffmpeg.sh           # Newest release-branch static ffmpeg, checksum-verified, idempotent
+│   ├── egress_filter.sh            # Opt-out systemd drop-in: no loopback/private/metadata egress; self-verifying
+│   ├── apply_host_updates.sh       # Re-applies ffmpeg, the unit and the filter on CI deploys
 │   ├── musicbot.service            # Hardened systemd unit
 │   ├── musicbot-logrotate          # logrotate config (weekly, copytruncate)
 │   └── .env.example                # Annotated environment template
@@ -354,6 +365,8 @@ PyxeeBot/
             ├── _context.py         # Guild ContextVar and GuildContext type
             ├── _extraction.py      # yt-dlp wrapper, slot handling, audio sources
             ├── _urlsafety.py       # Public-address check for user-supplied URLs
+            ├── _ffmpeg.py          # ffmpeg version detection and per-version input flags
+            ├── _source.py          # Audio-source wrapper that stamps the true start of playback
             ├── _resolver.py        # Stream URL resolution and TTL cache
             ├── _lifecycle.py       # Player creation, snapshot restore
             ├── _panel.py           # Now-playing embed and debounced refresh

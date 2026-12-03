@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     import discord
@@ -12,6 +13,16 @@ _MD_ESCAPE_RE = re.compile(r"([\\*_`|~<>{}[\]()+#\-!])")
 
 def _escape_md(text: str) -> str:
     return _MD_ESCAPE_RE.sub(r"\\\1", text)
+
+
+def safe_link_url(url: str) -> str:
+    """Make `url` safe to put inside a Markdown link destination: `[title](URL)`.
+
+    A `)`, space, `<`, `>` or newline in the URL would end the destination early and let whoever
+    chose the URL (any web page the generic extractor accepts) inject their own Markdown into
+    the bot's message. Percent-encoding keeps the link working. Existing escapes (`%xx`) are kept.
+    """
+    return quote(url, safe=":/?#@!$&'*+,;=%-._~")
 
 
 def format_requester(guild: "discord.Guild | None", requester_id: int, *, show_mentions: bool) -> str:
@@ -41,6 +52,9 @@ class Track:
     # GuildPlayer.seek() and consumed (and reset to 0) by _build_audio_source — playback
     # plumbing rather than a property of the track, so it's excluded from comparisons.
     start_offset: int = field(default=0, compare=False)
+    # How many times playback of this track ended well before its duration (expired URL, dropped
+    # connection) and was resumed. Playback plumbing, like start_offset.
+    early_end_retries: int = field(default=0, compare=False)
 
     _escaped_title: str | None = field(default=None, init=False, repr=False, compare=False)
     _escaped_uploader: str | None = field(default=None, init=False, repr=False, compare=False)

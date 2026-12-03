@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -14,7 +14,9 @@ load_dotenv(BASE_DIR / ".env")
 
 @dataclass(frozen=True)
 class Settings:
-    token: str
+    # repr=False: a stray `log.info(settings)` or a traceback that prints locals must never
+    # put the bot token (or the Last.fm key) into a log file.
+    token: str = field(repr=False)
     default_prefix: str
     bot_owners: tuple[int, ...]
     log_level: str
@@ -36,6 +38,7 @@ class Settings:
     ytdlp_curation_concurrency: int
     near_end_prefetch_seconds: int
     opus_bitrate_kbps: int
+    history_retention_days: int
     ytdlp_search_results: int
     ytdlp_resolve_cache_size: int
     ytdlp_resolve_cache_ttl_seconds: int
@@ -43,7 +46,7 @@ class Settings:
     np_auto_refresh: bool
     np_auto_refresh_interval: int
     error_announce: bool
-    lastfm_api_key: str | None
+    lastfm_api_key: str | None = field(repr=False)
     restore_queue_on_restart: bool
     sync_slash_commands: bool
     bot_activity_url: str
@@ -62,6 +65,24 @@ def _parse_owner_ids(raw_value: str) -> tuple[int, ...]:
                 f"BOT_OWNERS must be a comma-separated list of user IDs, got: {chunk!r}"
             ) from None
     return tuple(ids)
+
+
+# Secrets that `load_settings` copies into `Settings`. They are also sitting in `os.environ`
+# (load_dotenv and systemd's EnvironmentFile both put them there), and every child process
+# inherits the environment: discord.py spawns ffmpeg with `Popen(args)` and no `env=`, and
+# yt-dlp spawns the JS runtime the same way. Both parse untrusted network input, so a bug in
+# either would otherwise hand the token over for free.
+_SECRET_ENV_VARS = ("DISCORD_TOKEN", "LASTFM_API_KEY")
+
+
+def scrub_secrets_from_environment() -> None:
+    """Remove secrets from `os.environ` so subprocesses (ffmpeg, Deno) don't inherit them.
+
+    Call once, after `load_settings()`. Limitation: this protects *children*; the process's own
+    initial environment block (readable by the same user via /proc/<pid>/environ) is untouched.
+    """
+    for name in _SECRET_ENV_VARS:
+        os.environ.pop(name, None)
 
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -85,7 +106,8 @@ def _int_env(name: str, default: int) -> int:
 
 
 def load_settings() -> Settings:
-    DATA_DIR.mkdir(exist_ok=True)
+    # 0700: the data dir holds the play-history database and the cookies file.
+    DATA_DIR.mkdir(mode=0o700, exist_ok=True)
 
     token = os.getenv("DISCORD_TOKEN", "").strip()
     if not token:
@@ -100,7 +122,7 @@ def load_settings() -> Settings:
         raise RuntimeError("DEFAULT_PREFIX cannot contain spaces.")
 
     log_dir = BASE_DIR / os.getenv("LOG_DIR", "logs")
-    log_dir.mkdir(exist_ok=True)
+    log_dir.mkdir(mode=0o700, exist_ok=True)
 
     cookies_file_raw = os.getenv("YTDLP_COOKIES_FILE", "").strip()
     ytdlp_cookies_file = Path(cookies_file_raw) if cookies_file_raw else None
@@ -116,7 +138,7 @@ def load_settings() -> Settings:
     ytdlp_cache_dir = Path(cache_dir_raw) if cache_dir_raw else DATA_DIR / "ytdlp-cache"
     if not ytdlp_cache_dir.is_absolute():
         ytdlp_cache_dir = BASE_DIR / ytdlp_cache_dir
-    ytdlp_cache_dir.mkdir(parents=True, exist_ok=True)
+    ytdlp_cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     ytdlp_js_runtime_path = os.getenv("YTDLP_JS_RUNTIME_PATH", "").strip() or None
 
@@ -143,6 +165,7 @@ def load_settings() -> Settings:
         ytdlp_curation_concurrency=max(1, min(6, _int_env("YTDLP_CURATION_CONCURRENCY", 3))),
         near_end_prefetch_seconds=max(0, _int_env("NEAR_END_PREFETCH_SECONDS", 30)),
         opus_bitrate_kbps=max(64, min(256, _int_env("OPUS_BITRATE_KBPS", 64))),
+        history_retention_days=max(0, _int_env("HISTORY_RETENTION_DAYS", 180)),
         ytdlp_search_results=max(1, min(10, _int_env("YTDLP_SEARCH_RESULTS", 5))),
         ytdlp_resolve_cache_size=max(16, _int_env("YTDLP_RESOLVE_CACHE_SIZE", 128)),
         ytdlp_resolve_cache_ttl_seconds=max(60, _int_env("YTDLP_RESOLVE_CACHE_TTL_SECONDS", 1800)),

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import sqlite3
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,7 @@ class Database:
         self._conn: aiosqlite.Connection | None = None
         self._snapshot_hashes: dict[int, str] = {}
         self._write_count = 0
+        self._history_writes: dict[int, int] = {}
         self._write_lock = asyncio.Lock()
 
     async def initialize(self) -> None:
@@ -56,6 +59,8 @@ class Database:
         await self._conn.execute("PRAGMA synchronous = NORMAL")
         await self._conn.execute("PRAGMA foreign_keys = ON")
         await self._conn.execute("PRAGMA busy_timeout = 5000")
+        # Overwrite deleted content so erased play history / user IDs do not linger in free pages.
+        await self._conn.execute("PRAGMA secure_delete = ON")
         # Small-host tuning: keep temp tables in RAM, cap the WAL file, and let SQLite
         # memory-map reads cheaply (read-only use of page cache, no extra heap).
         await self._conn.execute("PRAGMA temp_store = MEMORY")
@@ -75,6 +80,22 @@ class Database:
         if self._conn is None:
             raise RuntimeError("Database is closed.")
         return self._conn
+
+    @contextlib.asynccontextmanager
+    async def _write_txn(self, conn: aiosqlite.Connection) -> AsyncIterator[None]:
+        """Hold the write lock, and roll back if the body fails.
+
+        Python's sqlite3 opens a transaction implicitly before an INSERT/UPDATE/DELETE. If the
+        statement then fails (constraint, I/O error) and nothing rolls back, the transaction
+        stays open and every later `BEGIN IMMEDIATE` (queue snapshots, saved playlists) fails
+        with "cannot start a transaction within a transaction" until some other write commits.
+        """
+        async with self._write_lock:
+            try:
+                yield
+            except BaseException:
+                await conn.rollback()
+                raise
 
     async def _create_tables(self) -> None:
         conn = self._require_conn()
@@ -140,8 +161,17 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_play_history_url ON play_history(guild_id, webpage_url, played_at)"
         )
 
-        await self._run_migrations(conn)
-        await conn.commit()
+        # One transaction for the whole migration chain (SQLite DDL is transactional). Without
+        # it the first ALTER auto-commits on its own, so a crash before the final commit left the
+        # column added but schema_version unchanged, and the next start died with
+        # "duplicate column name" (reproduced on Python 3.11 and 3.15).
+        await conn.execute("BEGIN IMMEDIATE")
+        try:
+            await self._run_migrations(conn)
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
 
     async def _run_migrations(self, conn: aiosqlite.Connection) -> None:
         await conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL PRIMARY KEY)")
@@ -256,7 +286,7 @@ class Database:
     ) -> None:
         if self._conn is None:
             return
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             await self._conn.execute(
                 f"""
                 INSERT INTO guild_settings (guild_id, {column})
@@ -292,7 +322,7 @@ class Database:
     ) -> None:
         if self._conn is None:
             return
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             await self._conn.execute(
                 f"""
                 INSERT INTO guild_settings (guild_id, {column})
@@ -320,7 +350,7 @@ class Database:
     async def set_prefix(self, guild_id: int, prefix: str) -> None:
         if self._conn is None:
             return
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             await self._conn.execute(
                 """
                 INSERT INTO guild_settings (guild_id, prefix)
@@ -352,7 +382,7 @@ class Database:
     ) -> None:
         if self._conn is None:
             return
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             await self._conn.execute(
                 """
                 INSERT INTO guild_settings (guild_id, dj_role_id)
@@ -465,7 +495,7 @@ class Database:
     async def delete_playlist(self, guild_id: int, name: str) -> bool:
         if self._conn is None:
             return False
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             async with self._conn.execute(
                 "DELETE FROM saved_playlists WHERE guild_id = ? AND name = ?",
                 (guild_id, name),
@@ -581,8 +611,9 @@ class Database:
     async def add_play_history(self, guild_id: int, title: str, webpage_url: str, requester_id: int) -> None:
         if self._conn is None:
             return
-        async with self._write_lock:
+        async with self._write_txn(self._conn):
             self._write_count += 1
+            guild_writes = self._history_writes[guild_id] = self._history_writes.get(guild_id, 0) + 1
             await self._conn.execute(
                 """
                 INSERT INTO play_history (guild_id, title, webpage_url, requester_id)
@@ -590,7 +621,7 @@ class Database:
                 """,
                 (guild_id, title, webpage_url, requester_id),
             )
-            if self._write_count % 50 == 0:
+            if guild_writes % 50 == 0:
                 await self._conn.execute(
                     """
                     DELETE FROM play_history
@@ -604,6 +635,71 @@ class Database:
             await self._conn.commit()
             if self._write_count % 100 == 0:
                 await self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+
+    async def prune_play_history(self, retention_days: int) -> int:
+        """Delete play history older than `retention_days` (0 disables). Returns rows removed."""
+        if self._conn is None or retention_days <= 0:
+            return 0
+        async with self._write_txn(self._conn):
+            cursor = await self._conn.execute(
+                "DELETE FROM play_history WHERE played_at < datetime('now', ?)",
+                (f"-{int(retention_days)} days",),
+            )
+            await self._conn.commit()
+            removed = cursor.rowcount
+        if removed:
+            await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return max(removed, 0)
+
+    async def purge_guild_data(self, guild_id: int) -> None:
+        """Forget everything stored for a guild (the bot was removed from it)."""
+        if self._conn is None:
+            return
+        async with self._write_txn(self._conn):
+            # saved_playlist_items go with their playlists (ON DELETE CASCADE).
+            for table in ("saved_playlists", "queue_snapshots", "play_history", "guild_settings"):
+                await self._conn.execute(f"DELETE FROM {table} WHERE guild_id = ?", (guild_id,))
+            await self._conn.commit()
+        for cache in (
+            self._prefix_cache,
+            self._dj_role_cache,
+            self._stay_connected_cache,
+            self._autoplay_cache,
+            self._show_requester_mentions_cache,
+            self._show_link_previews_cache,
+            self._volume_cache,
+            self._snapshot_hashes,
+            self._history_writes,
+        ):
+            cache.pop(guild_id, None)
+        await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    async def delete_user_data(self, user_id: int) -> dict[str, int]:
+        """Erase what is stored about one Discord user, across every guild.
+
+        Play history rows are deleted. Where the user's ID is attached to content other people
+        share (queued tracks in a restored queue, ownership of a saved playlist) the ID is
+        replaced with 0 instead, so the content stays but no longer points at them.
+        """
+        if self._conn is None:
+            return {}
+        async with self._write_txn(self._conn):
+            history = await self._conn.execute("DELETE FROM play_history WHERE requester_id = ?", (user_id,))
+            queued = await self._conn.execute(
+                "UPDATE queue_snapshots SET requester_id = 0 WHERE requester_id = ?", (user_id,)
+            )
+            playlists = await self._conn.execute(
+                "UPDATE saved_playlists SET created_by = 0 WHERE created_by = ?", (user_id,)
+            )
+            await self._conn.commit()
+            counts = {
+                "play_history": history.rowcount,
+                "queued_tracks": queued.rowcount,
+                "playlists": playlists.rowcount,
+            }
+        self._snapshot_hashes.clear()  # force the next snapshot save to rewrite from live state
+        await self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return counts
 
     async def get_top_played(self, guild_id: int, limit: int = 10) -> list[sqlite3.Row]:
         if self._conn is None:

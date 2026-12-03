@@ -272,7 +272,19 @@ run_setup() {
 
   echo "[1/11] Installing system packages"
   sudo apt update
-  sudo apt install -y python3 python3-venv ffmpeg logrotate libopus0 libsodium-dev curl unzip
+  sudo apt install -y python3 python3-venv logrotate libopus0 libsodium-dev curl unzip xz-utils
+
+  # ffmpeg comes from a current release-branch static build, not apt: the distro's version is
+  # frozen at whatever the OS shipped (Ubuntu 26.04: 8.0.1, which stalls the first ~2 s of every
+  # stream), and a newer one can reject options an older one accepted. apt is the fallback so a
+  # failed download never leaves the host without ffmpeg.
+  if bash deploy/install_ffmpeg.sh; then
+    success "ffmpeg $(/usr/local/bin/ffmpeg -version | awk 'NR==1 {print $3}') installed to /usr/local/bin."
+  else
+    warn "Could not install the current static ffmpeg build — falling back to the distro package." \
+         "Playback still works, but an ffmpeg 8.0.x package will stall the start of each track."
+    sudo apt install -y ffmpeg
+  fi
 
   echo "[2/11] Installing a JS runtime for yt-dlp (Deno)"
   # yt-dlp needs an external JS runtime to solve YouTube's JS challenges as of
@@ -453,11 +465,21 @@ run_setup() {
       deploy/musicbot-logrotate | sudo tee "/etc/logrotate.d/${SERVICE_NAME}" >/dev/null
 
   echo "[10/11] Installing systemd unit"
+  # Credential directories hidden from the service live in the service user's own home, which
+  # isn't necessarily /home/ubuntu (APP_DIR itself is rewritten first so it isn't touched twice).
+  SERVICE_HOME="$(getent passwd "${SERVICE_USER}" | awk -F: '{print $6}')"
   sed -e "s#/home/ubuntu/musicbot#${APP_DIR}#g" \
+      -e "s#/home/ubuntu/\.#${SERVICE_HOME:-/home/${SERVICE_USER}}/.#g" \
       -e "s#User=ubuntu#User=${SERVICE_USER}#" \
       deploy/musicbot.service | sudo tee "${SYSTEMD_UNIT_PATH}" >/dev/null
   sudo systemctl daemon-reload
   sudo systemctl enable "${SERVICE_NAME}"
+
+  # Kernel-level backstop for the app's SSRF check: the bot's processes (yt-dlp, ffmpeg, Deno)
+  # can't open connections to private/loopback/link-local addresses. Probed, and removed again
+  # automatically if it would cut the bot off from DNS or the internet.
+  SERVICE_NAME="${SERVICE_NAME}" SERVICE_USER="${SERVICE_USER}" ENV_PATH="${ENV_PATH}" \
+    bash deploy/egress_filter.sh || true
 
   echo "[11/11] Starting the bot"
   sudo systemctl restart "${SERVICE_NAME}"

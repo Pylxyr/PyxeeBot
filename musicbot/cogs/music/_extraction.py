@@ -15,6 +15,7 @@ from yt_dlp import DownloadError, YoutubeDL
 
 from musicbot.cogs.music._base import MusicCogBase
 from musicbot.cogs.music._context import _CURRENT_GUILD_ID
+from musicbot.cogs.music._ffmpeg import detect_ffmpeg_version, select_before_options
 from musicbot.cogs.music._urlsafety import is_public_http_url
 from musicbot.cogs.music.constants import (
     FFMPEG_BEFORE_OPTIONS,
@@ -29,6 +30,12 @@ from musicbot.cogs.music.models import Track
 # `js_runtimes` option selects which runtime implementation (and CLI flags) yt-dlp uses, so it
 # has to match the binary the path actually points at.
 _KNOWN_JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
+
+# Anything shaped like `scheme://`. yt-dlp (like urllib) treats the scheme case-insensitively and
+# tolerates leading whitespace, and it also speaks ftp://, so a plain
+# `startswith(("http://", "https://"))` guard silently skips `HTTP://127.0.0.1/` and
+# ` http://127.0.0.1/` (checked against yt-dlp 2026.11.23: it fetches both).
+_URL_SCHEME_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.\-]*)://")
 
 
 def js_runtime_options(path: str) -> dict[str, dict[str, str]]:
@@ -45,6 +52,33 @@ def js_runtime_options(path: str) -> dict[str, dict[str, str]]:
         if file_name.startswith(name):  # also covers node22, nodejs, deno-2.9
             return {name: {"path": path}}
     return {"node": {"path": path}}
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_URL_IN_TEXT_RE = re.compile(r"https?://\S+")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+# Sentences yt-dlp adds for the person running the CLI. Shown to a Discord server they only leak
+# how the bot is configured ("--cookies", "yt-dlp", bug-report boilerplate).
+_OPERATOR_HINT_RE = re.compile(r"--[a-z]|yt-dlp|please report|bug|cookies", re.IGNORECASE)
+
+
+def _public_error(exc: BaseException) -> str:
+    """A short, safe-to-post version of an extractor error. The full text still goes to the log."""
+    text = _ANSI_RE.sub("", str(exc)).strip()
+    text = re.sub(r"^ERROR:\s*", "", text)
+    sentences = [x for x in _SENTENCE_SPLIT_RE.split(text.splitlines()[0] if text else "") if x]
+    kept = [x for x in sentences if not _OPERATOR_HINT_RE.search(x)]
+    cleaned = _URL_IN_TEXT_RE.sub("<link>", " ".join(kept)).strip()
+    return (cleaned or "the source could not be fetched")[:200]
+
+
+def _loggable_query(query: str) -> str:
+    """User input for the log: URLs lose their query string/fragment, everything is truncated."""
+    shown = query.strip()
+    if _URL_SCHEME_RE.match(shown):
+        parts = urlparse(shown)
+        shown = f"{parts.scheme}://{parts.netloc}{parts.path}"
+    return shown[:80] + ("…" if len(shown) > 80 else "")
 
 
 class ExtractionMixin(MusicCogBase):
@@ -65,6 +99,23 @@ class ExtractionMixin(MusicCogBase):
             ),
         )
         return ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="ytdlp")
+
+    def _recycle_extraction_pool(self) -> None:
+        """Replace the worker pool *and* the semaphores.
+
+        A worker wedged inside yt-dlp holds its guild's semaphore until the thread returns, which
+        may be never; swapping the executor alone left that guild answering "Too many lookups in
+        progress" indefinitely. In-flight calls keep releasing the semaphore objects they already
+        hold, so nothing is double-released; new lookups simply start on fresh ones.
+        """
+        old_executor = self._ytdl_executor
+        self._ytdl_executor = self._new_ytdl_executor()
+        self._ytdl_timeout_count = 0
+        self._guild_extract_semaphores.clear()
+        self._curation_semaphores.clear()
+        self.extract_semaphore = asyncio.Semaphore(self.bot.settings.ytdlp_concurrent_extracts)
+        self.curation_extract_semaphore = asyncio.Semaphore(self.bot.settings.ytdlp_curation_concurrency)
+        old_executor.shutdown(wait=False)
 
     def _reset_ytdl_options(self) -> None:
         self._ytdl_base_options = None
@@ -158,9 +209,27 @@ class ExtractionMixin(MusicCogBase):
             self.logger.debug("Stream URL HEAD check unexpected error (assuming valid): %s", exc)
             return True
 
+    async def _get_ffmpeg_before_options(self) -> str:
+        if self._ffmpeg_before_options is None:
+            version = await asyncio.to_thread(detect_ffmpeg_version)
+            self._ffmpeg_before_options = select_before_options(version)
+            shown = ".".join(map(str, version)) if version else "unknown"
+            if self._ffmpeg_before_options is FFMPEG_BEFORE_OPTIONS:
+                self.logger.info("ffmpeg %s detected; using default input options.", shown)
+            else:
+                self.logger.warning(
+                    "ffmpeg %s detected; using unpaced input options (its -re read-rate pacing "
+                    "stalls the start of every stream). ffmpeg 8.1 or newer fixes this.",
+                    shown,
+                )
+        return self._ffmpeg_before_options
+
     async def _build_audio_source(self, track: Track, volume_percent: int = 100) -> discord.AudioSource:
-        bitrate = int(track.abr) if track.abr > 0 else self.bot.settings.opus_bitrate_kbps
-        before_options = FFMPEG_BEFORE_OPTIONS
+        # Match the source's own bitrate when yt-dlp reports one (re-encoding Opus->Opus below it
+        # only loses quality), clamped to the supported 64-256 kbps range; OPUS_BITRATE_KBPS is the
+        # fallback for sources that don't report one.
+        bitrate = max(64, min(256, int(track.abr))) if track.abr > 0 else self.bot.settings.opus_bitrate_kbps
+        before_options = await self._get_ffmpeg_before_options()
         # -ss before -i is a fast, demuxer-level seek (nearest keyframe) rather than a slow
         # decode-and-discard seek, so it belongs in before_options alongside the other
         # pre-input flags. This is single-use: GuildPlayer.seek() sets it, and it's reset
@@ -177,7 +246,10 @@ class ExtractionMixin(MusicCogBase):
             # onto the bot process itself, which is exactly the CPU cost this project's
             # audio pipeline is designed to avoid on a resource-constrained VPS.
             options = f"{options} -af volume={max(0, volume_percent) / 100:.2f}"
-        return discord.FFmpegOpusAudio(
+        # The constructor fork/execs ffmpeg synchronously; keep that off the event loop so a slow
+        # spawn on a busy 1 GB host can't delay heartbeats or other guilds' playback.
+        return await asyncio.to_thread(
+            discord.FFmpegOpusAudio,
             track.stream_url,
             bitrate=bitrate,
             before_options=before_options,
@@ -205,8 +277,12 @@ class ExtractionMixin(MusicCogBase):
         flat_search: bool = False,
         curation_mode: bool = False,
     ) -> dict[str, Any]:
-        if query.startswith(("http://", "https://")) and not await self._url_allowed(query):
-            raise commands.BadArgument("That URL points at a private or local address and isn't allowed.")
+        scheme_match = _URL_SCHEME_RE.match(query)
+        if scheme_match is not None:
+            if scheme_match.group(1).lower() not in ("http", "https"):
+                raise commands.BadArgument("Only http:// and https:// links are supported.")
+            if not await self._url_allowed(query.strip()):
+                raise commands.BadArgument("That URL points at a private or local address and isn't allowed.")
         key = (flat_playlist, flat_search)
         options = self._build_ytdl_options(flat_playlist=flat_playlist, flat_search=flat_search)
         guild_id = _CURRENT_GUILD_ID.get()
@@ -274,14 +350,11 @@ class ExtractionMixin(MusicCogBase):
             self._ytdl_timeout_count = 0
             return cast("dict[str, Any]", result)
         except asyncio.TimeoutError as exc:
-            self.logger.warning("yt-dlp timed out for query %r", query)
+            self.logger.warning("yt-dlp timed out for query %r", _loggable_query(query))
             self._ytdl_timeout_count += 1
             if self._ytdl_timeout_count >= 3:
                 self.logger.warning("3 consecutive yt-dlp timeouts — recycling extraction thread pool.")
-                old_executor = self._ytdl_executor
-                self._ytdl_executor = self._new_ytdl_executor()
-                self._ytdl_timeout_count = 0
-                old_executor.shutdown(wait=False)
+                self._recycle_extraction_pool()
             raise commands.BadArgument(
                 f"Source lookup timed out after {self.bot.settings.ytdlp_extract_timeout_seconds} seconds."
             ) from exc
@@ -327,7 +400,7 @@ class ExtractionMixin(MusicCogBase):
         if not webpage_url:
             return None
         return Track(
-            title=item.get("title", "Unknown title"),
+            title=item.get("title") or "Unknown title",
             webpage_url=webpage_url,
             stream_url="",
             uploader=item.get("channel") or item.get("uploader") or "Search result",
@@ -345,8 +418,8 @@ class ExtractionMixin(MusicCogBase):
         except commands.BadArgument:
             raise
         except DownloadError as exc:
-            self.logger.warning("yt-dlp playlist scan failed for %s: %s", query, exc)
-            raise commands.BadArgument(f"Failed to fetch media: {exc}") from exc
+            self.logger.warning("yt-dlp playlist scan failed for %s: %s", _loggable_query(query), exc)
+            raise commands.BadArgument(f"Failed to fetch media: {_public_error(exc)}") from exc
 
         entries = info.get("entries") if isinstance(info, dict) else None
         if not entries:
@@ -366,7 +439,7 @@ class ExtractionMixin(MusicCogBase):
                 continue
             tracks.append(
                 Track(
-                    title=item.get("title", "Unknown title"),
+                    title=item.get("title") or "Unknown title",
                     webpage_url=webpage_url,
                     stream_url="",
                     uploader=item.get("channel") or item.get("uploader") or "Playlist item",
@@ -400,7 +473,7 @@ class ExtractionMixin(MusicCogBase):
             self.logger.warning("Skipping %s: stream URL resolves to a non-public address", webpage_url)
             return None
         return Track(
-            title=item.get("title", "Unknown title"),
+            title=item.get("title") or "Unknown title",
             webpage_url=webpage_url,
             stream_url=stream_url,
             uploader=item.get("uploader", "Unknown uploader"),
@@ -422,8 +495,8 @@ class ExtractionMixin(MusicCogBase):
         except commands.BadArgument:
             raise
         except DownloadError as exc:
-            self.logger.warning("yt-dlp failed for query %r: %s", query, exc)
-            raise commands.BadArgument(f"Failed to fetch media: {exc}") from exc
+            self.logger.warning("yt-dlp failed for query %r: %s", _loggable_query(query), exc)
+            raise commands.BadArgument(f"Failed to fetch media: {_public_error(exc)}") from exc
 
         entries = info.get("entries") if isinstance(info, dict) else None
         info_items: list[dict[str, Any]]
@@ -473,8 +546,8 @@ class ExtractionMixin(MusicCogBase):
         except commands.BadArgument:
             raise
         except DownloadError as exc:
-            self.logger.warning("yt-dlp search failed for %r: %s", query, exc)
-            raise commands.BadArgument(f"Failed to fetch media: {exc}") from exc
+            self.logger.warning("yt-dlp search failed for %r: %s", _loggable_query(query), exc)
+            raise commands.BadArgument(f"Failed to fetch media: {_public_error(exc)}") from exc
 
         entries = info.get("entries") if isinstance(info, dict) else None
         if not entries:

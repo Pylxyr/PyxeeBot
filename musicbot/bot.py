@@ -16,7 +16,7 @@ from musicbot.cogs.curation import CurationCog
 from musicbot.cogs.music import MusicCog
 from musicbot.cogs.music.constants import EMBED_COLOUR
 from musicbot.cogs.music.views import _close_interaction_message
-from musicbot.config import Settings, load_settings
+from musicbot.config import Settings, load_settings, scrub_secrets_from_environment
 from musicbot.database import Database
 
 _bg_tasks: set[asyncio.Task[Any]] = set()
@@ -147,6 +147,8 @@ class PyxeeHelpCommand(commands.HelpCommand):
         "cleardj": "Remove the configured DJ role.",
         "dj": "Show the current DJ role.",
         "ping": "Check gateway latency.",
+        "privacy": "See what the bot stores about you and for how long.",
+        "forgetme": "Erase your play history and detach your ID from queues and playlists.",
         "commands": "Open the styled command atlas.",
         "help": "Show command details or category overviews.",
         "forceskip": "DJ-only immediate skip.",
@@ -349,9 +351,29 @@ class MusicBot(commands.Bot):
         self._prefix_cache: dict[int, str] = {}
         self._reconnect_announced_at: dict[int, float] = {}
         self._shutting_down = False
+        self._retention_task: asyncio.Task[None] | None = None
+
+    async def _retention_loop(self) -> None:
+        """Delete play history older than HISTORY_RETENTION_DAYS, at startup and then daily."""
+        log = logging.getLogger(__name__)
+        while True:
+            try:
+                removed = await self.database.prune_play_history(self.settings.history_retention_days)
+                if removed:
+                    log.info(
+                        "Retention: removed %d play-history rows older than %d days.",
+                        removed,
+                        self.settings.history_retention_days,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("Play-history retention run failed.")
+            await asyncio.sleep(24 * 60 * 60)
 
     async def setup_hook(self) -> None:
         await self._populate_owner_ids()
+        self._retention_task = asyncio.create_task(self._retention_loop())
         await self.add_cog(AdminCog(self))
         await self.add_cog(MusicCog(self))
         # !vibe / !vibe-save / !vibe-load only do anything with a Last.fm key configured
@@ -484,6 +506,10 @@ class MusicBot(commands.Bot):
 
     async def close(self) -> None:
         self._shutting_down = True
+        if self._retention_task is not None:
+            self._retention_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._retention_task
         music_cog = self.cogs.get("MusicCog")
         if isinstance(music_cog, MusicCog):
             await music_cog.shutdown()
@@ -520,6 +546,7 @@ def configure_logging(settings: Settings) -> None:
 
 async def _async_run() -> None:
     settings = load_settings()
+    scrub_secrets_from_environment()
     configure_logging(settings)
     database = Database(settings.db_path)
     try:

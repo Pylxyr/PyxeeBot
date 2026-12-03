@@ -88,6 +88,9 @@ class EventsMixin(MusicCogBase):
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         await self._cleanup_guild(guild.id)
+        # The bot is gone from this server for good (an outage fires guild_unavailable instead):
+        # drop its settings, playlists, queue and the play history with its user IDs.
+        await self.bot.database.purge_guild_data(guild.id)
 
     @commands.Cog.listener()
     async def on_voice_state_update(

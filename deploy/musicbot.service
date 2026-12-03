@@ -37,6 +37,8 @@ AmbientCapabilities=
 LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
+# New files (SQLite DB with per-user play history, cookies, logs) are owner-only by default.
+UMask=0077
 # Deliberately NOT setting MemoryDenyWriteExecute=yes. It looks like an easy
 # win — block writable+executable memory mappings, a real anti-exploit
 # hardening — but it's fundamentally incompatible with V8-based JS runtimes,
@@ -54,6 +56,24 @@ RestrictSUIDSGID=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+# The bot only ever reads its own /proc/self (resource.getrusage), never other processes.
+ProtectProc=invisible
+ProcSubset=pid
+PrivateDevices=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+RemoveIPC=yes
+KeyringMode=private
+# AF_NETLINK: glibc's getaddrinfo(AI_ADDRCONFIG), which aiohttp's resolver uses, needs it.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# ProtectHome=read-only still lets this process (and anything that exploits yt-dlp, ffmpeg or
+# Deno, which all parse untrusted input) READ the login user's SSH keys and cloud credentials.
+# The bot never touches these. The leading "-" ignores paths that don't exist. Deliberately not
+# ProtectHome=tmpfs: that hides all of /home, which would also take away Deno's cache directory.
+InaccessiblePaths=-/home/ubuntu/.ssh -/home/ubuntu/.gnupg -/home/ubuntu/.aws -/home/ubuntu/.azure -/home/ubuntu/.kube -/home/ubuntu/.docker -/home/ubuntu/.config/gcloud -/home/ubuntu/.config/gh -/home/ubuntu/.netrc
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 StandardOutput=journal
