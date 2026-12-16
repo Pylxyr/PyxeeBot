@@ -4,7 +4,7 @@ discord.py==2.7.1
 # PyNaCl can sit on the fixed 1.6.x line. discord.py only calls nacl.secret.Aead / SecretBox and
 # nacl.utils.random, all unchanged in 1.6 (exercised by tests/test_voice_crypto.py).
 PyNaCl==1.6.2
-davey==0.2.0
+davey==0.2.1
 # Optional speedups discord.py picks up automatically when importable: orjson for gateway/HTTP
 # JSON, zstandard for the gateway's zstd transport compression (cheaper than zlib-stream on a
 # small CPU). Deliberately not the full discord.py[speed] extra — aiodns would replace the
