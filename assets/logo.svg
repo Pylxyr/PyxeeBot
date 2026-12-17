@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024" role="img" aria-label="PyxeeBot">
+  <title>PyxeeBot</title>
+  <rect width="512" height="512" rx="112" fill="#14161B"/>
+  <!-- A record that is also a chat bubble: disc + tail. -->
+  <g fill="#FFAA40">
+    <circle cx="262" cy="240" r="158"/>
+    <path d="M132 318L96 424a14 14 0 0 0 19 17L222 372Z" stroke="#FFAA40" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <circle cx="262" cy="240" r="28" fill="#14161B"/>
+  <path d="M262 140A100 100 0 0 1 362 240" fill="none" stroke="#14161B" stroke-width="14" stroke-linecap="round"/>
+</svg>
