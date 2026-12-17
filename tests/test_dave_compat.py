@@ -112,7 +112,9 @@ def frame(op: int, transition_id: int | None, payload: bytes) -> bytes:
 @pytest.fixture
 def restore_discord() -> Iterator[None]:
     """Undo any patching of discord.py's real classes so tests stay independent."""
-    saved_ws = {n: WebSocket.__dict__.get(n) for n in ("received_message", "received_binary_message")}
+    saved_ws = {
+        n: WebSocket.__dict__.get(n) for n in ("received_message", "received_binary_message", "send_binary")
+    }
     saved_reinit = State.__dict__["reinit_dave_session"]
     flags = (dave_compat._PATCHED, dave_compat._PATCHED + "_shim")
     yield
@@ -209,6 +211,18 @@ def test_the_handshake_is_traced_in_the_log(shimmed: None, caplog: pytest.LogCap
     assert "ready=True can_encrypt=True" in caplog.text
 
 
+def test_the_handshake_is_traced_even_when_no_shim_is_needed(
+    restore_discord: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert dave_compat.install(davey_module=FakeDaveyLegacy) is False
+    ws = make_ws(FakeState(FakeSession()))
+
+    with caplog.at_level(logging.INFO, logger="musicbot.dave_compat"):
+        asyncio.run(ws.received_binary_message(frame(25, None, b"external-sender")))
+
+    assert "DAVE frame op 25 received" in caplog.text
+
+
 def test_an_ignored_commit_is_logged_as_such(shimmed: None, caplog: pytest.LogCaptureFixture) -> None:
     ws = make_ws(FakeState(FakeSession(commit_result=False)))
 
@@ -295,10 +309,21 @@ def test_messages_are_ignored_without_a_dave_session(shimmed: None) -> None:
 # --- install() decisions ------------------------------------------------------------------------
 
 
-def test_install_does_nothing_for_davey_without_the_transition_api(restore_discord: None) -> None:
-    before = WebSocket.__dict__["received_binary_message"]
-    assert dave_compat.install(davey_module=FakeDaveyLegacy) is False
-    assert WebSocket.__dict__["received_binary_message"] is before
+def _commit_calls_with(davey_module: Any) -> list[str]:
+    """Install, then feed a commit through discord.py's real handler; return what davey was asked."""
+    assert dave_compat.install(davey_module=davey_module) is False
+    session = FakeSession()
+    ws = make_ws(FakeState(session))
+    asyncio.run(
+        ws.received_binary_message(frame(dave_compat.OP_MLS_ANNOUNCE_COMMIT_TRANSITION, 0, b"commit"))
+    )
+    return [call[0] for call in session.calls]
+
+
+def test_install_adds_no_transition_calls_for_davey_without_the_transition_api(
+    restore_discord: None,
+) -> None:
+    assert _commit_calls_with(FakeDaveyLegacy) == ["process_commit"]
 
 
 def test_install_is_idempotent(shimmed: None) -> None:
@@ -311,9 +336,7 @@ def test_install_defers_to_a_discordpy_that_drives_transitions_itself(
     restore_discord: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dave_compat, "library_drives_transitions", lambda *modules: True)
-    before = WebSocket.__dict__["received_binary_message"]
-    assert dave_compat.install(davey_module=FakeDaveyWithTransitions) is False
-    assert WebSocket.__dict__["received_binary_message"] is before
+    assert _commit_calls_with(FakeDaveyWithTransitions) == ["process_commit"]
 
 
 def test_install_survives_an_unexpected_discordpy_layout(restore_discord: None) -> None:

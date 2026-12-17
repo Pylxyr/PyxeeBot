@@ -109,28 +109,42 @@ class _TransitionAdapter:
 
 
 # MLS frames besides commit/welcome that are worth a log line while diagnosing a handshake.
-_TRACED_BINARY_OPS = (25, 27)
+_TRACED_BINARY_OPS = (25, 27, 29, 30)
+# JSON gateway ops of the DAVE handshake: prepare/execute transition, ready, prepare epoch.
+_TRACED_JSON_OPS = (21, 22, 24)
 
 
 def _log_session_state(when: str, session: Any) -> None:
+    """One diagnostic line about a DAVE session; never raises."""
     try:
-        log.info(
-            "DAVE session %s: ready=%s can_encrypt=%s",
-            when,
-            getattr(session, "ready", None),
-            getattr(session, "can_encrypt", None),
-        )
+        details = [
+            f"ready={getattr(session, 'ready', None)}",
+            f"can_encrypt={getattr(session, 'can_encrypt', None)}",
+            f"epoch={getattr(session, 'epoch', None)}",
+            f"status={getattr(getattr(session, 'status', None), 'name', None)}",
+        ]
+        get_user_ids = getattr(session, "get_user_ids", None)
+        if callable(get_user_ids):
+            details.append(f"members={len(get_user_ids())}")
+        get_stats = getattr(session, "get_encryption_stats", None)
+        if callable(get_stats):
+            stats = get_stats()
+            details.append(
+                f"encrypted={stats.successes} failed={stats.failures} missing_key={stats.missing_keys}"
+            )
+        log.info("DAVE session %s: %s", when, " ".join(details))
     except Exception:
         log.debug("Could not read the DAVE session state", exc_info=True)
 
 
-def _wrap_binary_message(original: Any) -> Any:
+def _wrap_binary_message(original: Any, *, shim: bool) -> Any:
     async def received_binary_message(self: Any, msg: bytes) -> None:
         state = self._connection
         session = state.dave_session
         # Frame layout: 2-byte sequence, 1-byte opcode, then (for ops 29/30) a 2-byte transition id.
         if (
-            session is None
+            not shim
+            or session is None
             or len(msg) < 5
             or msg[2] not in (OP_MLS_ANNOUNCE_COMMIT_TRANSITION, OP_MLS_WELCOME)
         ):
@@ -159,13 +173,15 @@ def _wrap_binary_message(original: Any) -> Any:
     return received_binary_message
 
 
-def _wrap_json_message(original: Any) -> Any:
+def _wrap_json_message(original: Any, *, shim: bool) -> Any:
     async def received_message(self: Any, msg: dict[str, Any]) -> None:
         session = self._connection.dave_session
         if session is not None:
             op = msg.get("op")
             data = msg.get("d")
-            if op in (OP_PREPARE_TRANSITION, OP_EXECUTE_TRANSITION) and isinstance(data, dict):
+            if op in _TRACED_JSON_OPS:
+                log.info("DAVE gateway op %s received", op)
+            if shim and op in (OP_PREPARE_TRANSITION, OP_EXECUTE_TRANSITION) and isinstance(data, dict):
                 try:
                     if op == OP_PREPARE_TRANSITION:
                         session.prepare_transition(int(data["transition_id"]), int(data["protocol_version"]))
@@ -193,7 +209,7 @@ def check_dave_ready(state: Any) -> bool:
         if voice_client is None or not voice_client.is_connected():
             return True  # already left; nothing to complain about
         if state.can_encrypt:
-            log.info("DAVE session can encrypt: end-to-end encrypted voice is active.")
+            _log_session_state("at the watchdog check", getattr(state, "dave_session", None))
             return True
     except Exception:
         log.debug("Could not inspect the DAVE session state", exc_info=True)
@@ -208,6 +224,14 @@ def check_dave_ready(state: Any) -> bool:
         READY_GRACE_SECONDS,
     )
     return False
+
+
+def _wrap_send_binary(original: Any) -> Any:
+    async def send_binary(self: Any, opcode: int, data: bytes) -> None:
+        log.info("DAVE frame op %s sent (%d bytes)", opcode, len(data))
+        await original(self, opcode, data)
+
+    return send_binary
 
 
 def _wrap_reinit(original: Any) -> Any:
@@ -261,30 +285,38 @@ def install(
     if getattr(websocket_cls, _PATCHED, False):
         return bool(getattr(websocket_cls, _PATCHED + "_shim", False))
 
-    # Watchdog first: it is the part that helps whatever else goes wrong.
+    # Watchdog and tracing first: they are the parts that help whatever else goes wrong.
     if hasattr(state_cls, "reinit_dave_session"):
         _patch(state_cls, "reinit_dave_session", _wrap_reinit)
+    if hasattr(websocket_cls, "send_binary"):
+        _patch(websocket_cls, "send_binary", _wrap_send_binary)
+
+    session_cls = getattr(davey_module, "DaveSession", None)
+    needs_shim = session_cls is not None and davey_needs_transition_api(session_cls)
+    if needs_shim and library_drives_transitions(gateway_module, voice_state_module, voice_client_module):
+        log.info("discord.py already drives davey's transition API; DAVE shim not needed.")
+        needs_shim = False
 
     shim_active = False
-    session_cls = getattr(davey_module, "DaveSession", None)
-    if session_cls is not None and davey_needs_transition_api(session_cls):
-        if library_drives_transitions(gateway_module, voice_state_module, voice_client_module):
-            log.info("discord.py already drives davey's transition API; DAVE shim not needed.")
-        else:
-            if hasattr(websocket_cls, "received_binary_message") and hasattr(
-                websocket_cls, "received_message"
-            ):
-                _patch(websocket_cls, "received_binary_message", _wrap_binary_message)
-                _patch(websocket_cls, "received_message", _wrap_json_message)
-                shim_active = True
-                log.info(
-                    "davey needs prepare/execute_transition() and discord.py does not call them: "
-                    "DAVE transition shim installed."
-                )
-            else:
-                log.error(
-                    "DAVE transition shim could NOT be installed (discord.py layout changed); voice will likely be silent."
-                )
+    if hasattr(websocket_cls, "received_binary_message") and hasattr(websocket_cls, "received_message"):
+        _patch(
+            websocket_cls,
+            "received_binary_message",
+            lambda original: _wrap_binary_message(original, shim=needs_shim),
+        )
+        _patch(
+            websocket_cls, "received_message", lambda original: _wrap_json_message(original, shim=needs_shim)
+        )
+        shim_active = needs_shim
+        if shim_active:
+            log.info(
+                "davey needs prepare/execute_transition() and discord.py does not call them: "
+                "DAVE transition shim installed."
+            )
+    elif needs_shim:
+        log.error(
+            "DAVE transition shim could NOT be installed (discord.py layout changed); voice will likely be silent."
+        )
 
     setattr(websocket_cls, _PATCHED, True)
     setattr(websocket_cls, _PATCHED + "_shim", shim_active)
