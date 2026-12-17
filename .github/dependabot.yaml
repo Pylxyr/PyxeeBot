@@ -8,12 +8,6 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: [minor, patch]
-    ignore:
-      # davey >= 0.2 needs prepare_transition()/execute_transition(), which discord.py 2.7.1 never
-      # calls (musicbot/dave_compat.py adds them). Raise the pin by hand once a newer davey has been
-      # verified audible on the server; see requirements.txt.
-      - dependency-name: davey
-        versions: [">=0.2.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

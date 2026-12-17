@@ -4,14 +4,13 @@ discord.py==2.7.1
 # PyNaCl can sit on the fixed 1.6.x line. discord.py only calls nacl.secret.Aead / SecretBox and
 # nacl.utils.random, all unchanged in 1.6 (exercised by tests/test_voice_crypto.py).
 PyNaCl==1.6.2
-# davey is pinned to 0.1.7. Verified on the production server: davey 0.2.0 and 0.2.1 both leave the
-# DAVE (voice end-to-end encryption) session at ready=False, discord.py then silently sends
-# unencrypted audio and Discord drops it (the bot joins and "plays" but nobody hears it, no speaking
-# ring); 0.1.7 is audible. davey 0.2 changed its API (new prepare_transition()/execute_transition()
-# calls, which discord.py 2.7.1 never makes). musicbot/dave_compat.py adds those calls when davey needs
-# them (and warns if voice still can't encrypt), so a newer davey can be tried by raising this pin once
-# it has been verified audible on the server; until then 0.1.7 stays.
-davey==0.1.7
+# davey 0.2+ changed its API: keys only activate after prepare_transition()/execute_transition(),
+# which discord.py 2.7.1 never calls. Unpatched, the DAVE (voice end-to-end encryption) session stays
+# ready=False, discord.py silently sends unencrypted audio and Discord drops it (the bot joins and
+# "plays" but nobody hears it, no speaking ring). musicbot/dave_compat.py adds the missing calls, and
+# warns in the log if voice still can't encrypt 10 s after joining. If that warning ever appears
+# after an upgrade, fall back to davey==0.1.7, the last release that needs no shim.
+davey==0.2.1
 # Optional speedup discord.py picks up automatically when importable: zstandard for the
 # gateway's zstd transport compression (cheaper than zlib-stream on a small CPU). Deliberately
 # not the full discord.py[speed] extra — aiodns would replace the resolver every aiohttp session
