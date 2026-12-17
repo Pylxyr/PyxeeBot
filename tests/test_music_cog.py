@@ -188,3 +188,72 @@ def test_explicit_null_title_falls_back_to_the_placeholder(settings: types.Simpl
             cog._ytdl_executor.shutdown(wait=False)
 
     assert asyncio.run(main()) == "Unknown title"
+
+
+def test_force_refresh_bypasses_the_resolve_cache(settings: types.SimpleNamespace) -> None:
+    """Regression: a stream that died early had its URL cleared, but the retry was served the
+    same dead URL from the resolve cache."""
+    calls = iter(["http://8.8.8.8/old", "http://8.8.8.8/new"])
+    FakeYDL.on_extract = staticmethod(  # type: ignore[assignment]
+        lambda q: {"url": next(calls), "webpage_url": q, "title": "t", "duration": 5}
+    )
+
+    async def main() -> None:
+        cog = _cog(settings)
+        try:
+            first = await cog._resolve_track(make_track(1))
+            assert first is not None and first.stream_url.endswith("/old")
+
+            again = make_track(1)  # cache hit: no second extraction
+            assert (await cog._resolve_track(again)) is again and again.stream_url.endswith("/old")
+
+            retry = make_track(1)
+            retry.force_refresh = True
+            resolved = await cog._resolve_track(retry)
+            assert resolved is not None and resolved.stream_url.endswith("/new")
+            assert resolved.force_refresh is False
+        finally:
+            cog._ytdl_executor.shutdown(wait=False)
+
+    asyncio.run(main())
+
+
+def test_resolve_cache_ttl_is_capped_at_the_refresh_age(settings: types.SimpleNamespace) -> None:
+    from musicbot.cogs.music.constants import STREAM_URL_REFRESH_AGE_SECONDS
+
+    settings.ytdlp_resolve_cache_ttl_seconds = 10**7
+
+    async def main() -> None:
+        cog = _cog(settings)
+        try:
+            assert await cog._resolve_track(make_track(1)) is not None
+            expires_at, _ = next(iter(cog.resolve_cache.values()))
+            import time
+
+            assert expires_at - time.monotonic() <= STREAM_URL_REFRESH_AGE_SECONDS
+        finally:
+            cog._ytdl_executor.shutdown(wait=False)
+
+    asyncio.run(main())
+
+
+def test_missing_uploader_falls_back_to_channel(settings: types.SimpleNamespace) -> None:
+    FakeYDL.on_extract = staticmethod(  # type: ignore[assignment]
+        lambda q: {
+            "url": "http://8.8.8.8/s",
+            "webpage_url": q,
+            "title": "t",
+            "uploader": None,
+            "channel": "Chan",
+        }
+    )
+
+    async def main() -> None:
+        cog = _cog(settings)
+        try:
+            tracks, _ = await cog._extract_full_tracks("https://example.com/v", 1)
+            assert tracks[0].uploader == "Chan"
+        finally:
+            cog._ytdl_executor.shutdown(wait=False)
+
+    asyncio.run(main())

@@ -463,6 +463,7 @@ class GuildPlayer:
                             )
                             resolved_track.stream_url = ""
                             resolved_track.resolved_at = 0.0
+                            resolved_track.force_refresh = True
                             re_resolved = await self.track_resolver(self.current)
                             if self._drop_if_abandoned(epoch):
                                 continue
@@ -626,6 +627,7 @@ class GuildPlayer:
                             )
                             played_track.stream_url = ""
                             played_track.resolved_at = 0.0
+                            played_track.force_refresh = True
                             self._insert_track(played_track, front=True)
                         else:
                             self.bot.dispatch(

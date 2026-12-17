@@ -37,7 +37,10 @@ class ResolverMixin(MusicCogBase):
 
     def _store_cached_track_data(self, data: ResolvedTrackData) -> None:
         key = self._cache_key_for_data(data)
-        expires_at = time.monotonic() + self.bot.settings.ytdlp_resolve_cache_ttl_seconds
+        # Never longer than the age at which stream URLs are refreshed, or a raised TTL would keep
+        # serving a URL the refresh logic has already declared stale.
+        ttl = min(self.bot.settings.ytdlp_resolve_cache_ttl_seconds, STREAM_URL_REFRESH_AGE_SECONDS)
+        expires_at = time.monotonic() + ttl
         self.resolve_cache[key] = (expires_at, data)
         self.resolve_cache.move_to_end(key)
         while len(self.resolve_cache) > self.bot.settings.ytdlp_resolve_cache_size:
@@ -57,11 +60,14 @@ class ResolverMixin(MusicCogBase):
             track.thumbnail_url = data.thumbnail_url
         if data.tags:
             track.tags = data.tags
+        track.force_refresh = False
         track.invalidate_escaped_cache()
         return track
 
     async def _resolve_track_data(self, track: Track) -> ResolvedTrackData | None:
         cache_key = self._cache_key(track)
+        if track.force_refresh:
+            self.resolve_cache.pop(cache_key, None)
         cached = self._get_cached_track_data(cache_key)
         if cached is not None:
             return cached

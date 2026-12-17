@@ -34,7 +34,7 @@ _KNOWN_JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
 # Anything shaped like `scheme://`. yt-dlp (like urllib) treats the scheme case-insensitively and
 # tolerates leading whitespace, and it also speaks ftp://, so a plain
 # `startswith(("http://", "https://"))` guard silently skips `HTTP://127.0.0.1/` and
-# ` http://127.0.0.1/` (checked against yt-dlp 2026.11.23: it fetches both).
+# ` http://127.0.0.1/` (checked against yt-dlp 2026.11.23, still true on 2026.12.12: it fetches both).
 _URL_SCHEME_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9+.\-]*)://")
 
 
@@ -476,7 +476,7 @@ class ExtractionMixin(MusicCogBase):
             title=item.get("title") or "Unknown title",
             webpage_url=webpage_url,
             stream_url=stream_url,
-            uploader=item.get("uploader", "Unknown uploader"),
+            uploader=item.get("uploader") or item.get("channel") or "Unknown uploader",
             duration=int(item.get("duration") or 0),
             requester_id=requester_id,
             query=webpage_url,

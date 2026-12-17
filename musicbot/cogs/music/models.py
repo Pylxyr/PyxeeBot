@@ -55,6 +55,10 @@ class Track:
     # How many times playback of this track ended well before its duration (expired URL, dropped
     # connection) and was resumed. Playback plumbing, like start_offset.
     early_end_retries: int = field(default=0, compare=False)
+    # Set when the current stream URL is known to be bad (the stream died early, or pre-validation
+    # failed), so the next resolve must bypass the resolve cache, which would otherwise hand back
+    # the very same dead URL. Cleared once fresh data has been applied.
+    force_refresh: bool = field(default=False, compare=False)
 
     _escaped_title: str | None = field(default=None, init=False, repr=False, compare=False)
     _escaped_uploader: str | None = field(default=None, init=False, repr=False, compare=False)
