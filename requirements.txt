@@ -8,7 +8,9 @@ PyNaCl==1.6.2
 # DAVE (voice end-to-end encryption) session at ready=False, discord.py then silently sends
 # unencrypted audio and Discord drops it (the bot joins and "plays" but nobody hears it, no speaking
 # ring); 0.1.7 is audible. davey 0.2 changed its API (new prepare_transition()/execute_transition()
-# calls, which discord.py 2.7.1 never makes). Revisit when discord.py supports it.
+# calls, which discord.py 2.7.1 never makes). musicbot/dave_compat.py adds those calls when davey needs
+# them (and warns if voice still can't encrypt), so a newer davey can be tried by raising this pin once
+# it has been verified audible on the server; until then 0.1.7 stays.
 davey==0.1.7
 # Optional speedup discord.py picks up automatically when importable: zstandard for the
 # gateway's zstd transport compression (cheaper than zlib-stream on a small CPU). Deliberately
