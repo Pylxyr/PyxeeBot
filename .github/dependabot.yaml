@@ -8,6 +8,11 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # davey >= 0.2 is silent with discord.py 2.7.1 (verified on the server); see requirements.txt.
+      # Lift this once a discord.py release supports davey 0.2 and has been verified audible.
+      - dependency-name: davey
+        versions: [">=0.2.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

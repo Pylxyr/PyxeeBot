@@ -11,7 +11,7 @@ from typing import Any, cast
 import discord
 from discord.ext import commands
 
-from musicbot import dave_compat, voice_pacing
+from musicbot import dave_watchdog, voice_pacing
 from musicbot.cogs.admin import AdminCog
 from musicbot.cogs.curation import CurationCog
 from musicbot.cogs.music import MusicCog
@@ -549,7 +549,7 @@ async def _async_run() -> None:
     settings = load_settings()
     scrub_secrets_from_environment()
     configure_logging(settings)
-    dave_compat.install()
+    dave_watchdog.install()
     voice_pacing.install()
     database = Database(settings.db_path)
     try:
