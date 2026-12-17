@@ -5,11 +5,12 @@ discord.py==2.7.1
 # nacl.utils.random, all unchanged in 1.6 (exercised by tests/test_voice_crypto.py).
 PyNaCl==1.6.2
 davey==0.2.1
-# Optional speedups discord.py picks up automatically when importable: orjson for gateway/HTTP
-# JSON, zstandard for the gateway's zstd transport compression (cheaper than zlib-stream on a
-# small CPU). Deliberately not the full discord.py[speed] extra — aiodns would replace the
-# resolver every aiohttp session uses, which is more risk than a 1-core VPS needs.
-orjson==3.13.0
+# Optional speedup discord.py picks up automatically when importable: zstandard for the
+# gateway's zstd transport compression (cheaper than zlib-stream on a small CPU). Deliberately
+# not the full discord.py[speed] extra — aiodns would replace the resolver every aiohttp session
+# uses, which is more risk than a 1-core VPS needs, and orjson (also in that extra) is left out
+# on purpose: 3.13.0 is the latest release and carries four unfixed advisories
+# (PYSEC-2026-4403..4406) for a few microseconds saved per event. discord.py falls back to json.
 zstandard==0.26.0; python_version < "3.14"
 yt-dlp[default,curl-cffi]==2026.12.12
 python-dotenv==1.2.4

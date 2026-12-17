@@ -9,7 +9,7 @@ PyxeeBot/
 ├── bot.py                          # Entry point
 ├── requirements.txt
 ├── pyproject.toml                  # ruff, mypy and pytest config
-├── .github/workflows/deploy.yml    # CI: lint → mypy → pytest (py3.13–3.15), shellcheck, ffmpeg compat (distro + latest) → SSH deploy
+├── .github/workflows/deploy.yml    # CI: lint → mypy → pytest (py3.13–3.15) → pip-audit, shellcheck, ffmpeg compat (distro + latest) → SSH deploy
 ├── deploy/
 │   ├── _common.sh                  # Shared install engine (sourced by the setup scripts)
 │   ├── setup_oracle.sh             # Setup wizard: Oracle Cloud
@@ -55,7 +55,7 @@ PyxeeBot/
 ## Development
 
 ```bash
-pip install -r requirements.txt ruff mypy pytest
+pip install -r requirements.txt ruff mypy pytest pip-audit
 ruff check musicbot/ bot.py tests/
 ruff format musicbot/ bot.py tests/
 mypy musicbot/ bot.py

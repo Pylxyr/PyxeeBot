@@ -53,7 +53,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip "setuptools>=83.0.0"
-          pip install -r requirements.txt ruff mypy pytest
+          pip install -r requirements.txt ruff mypy pip-audit pytest
 
       - name: Lint
         run: ruff check musicbot/ tests/ bot.py
@@ -70,6 +70,15 @@ jobs:
 
       - name: Tests
         run: pytest -q
+
+      - name: Security audit
+        # NB: if you add an --ignore-vuln here, leave a comment above it explaining
+        # why (false positive / not reachable / fix pending upstream) and revisit
+        # it periodically — an unexplained ignore is easy to forget about.
+        # (orjson is deliberately not installed — see requirements.txt — so there is no
+        # ignore for it; the former CVE-2025-69277 ignore is gone too.)
+        if: matrix.python-version == '3.13'
+        run: pip-audit
 
   autoformat:
     # Needs write access, so it's its own job: the test matrix above stays read-only.
