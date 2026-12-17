@@ -195,6 +195,41 @@ def test_failed_processing_still_recovers_and_never_prepares(shimmed: None, op: 
     assert state.dave_session is session
 
 
+def test_the_handshake_is_traced_in_the_log(shimmed: None, caplog: pytest.LogCaptureFixture) -> None:
+    """Silent voice must be diagnosable from the journal: every step and its outcome is logged."""
+    session = FakeSession()
+    ws = make_ws(FakeState(session))
+
+    with caplog.at_level(logging.INFO, logger="musicbot.dave_compat"):
+        asyncio.run(ws.received_binary_message(frame(25, None, b"external-sender")))
+        asyncio.run(ws.received_binary_message(frame(dave_compat.OP_MLS_ANNOUNCE_COMMIT_TRANSITION, 0, b"c")))
+
+    assert "DAVE frame op 25 received" in caplog.text
+    assert "DAVE commit (transition 0): applied" in caplog.text
+    assert "ready=True can_encrypt=True" in caplog.text
+
+
+def test_an_ignored_commit_is_logged_as_such(shimmed: None, caplog: pytest.LogCaptureFixture) -> None:
+    ws = make_ws(FakeState(FakeSession(commit_result=False)))
+
+    with caplog.at_level(logging.INFO, logger="musicbot.dave_compat"):
+        asyncio.run(ws.received_binary_message(frame(dave_compat.OP_MLS_ANNOUNCE_COMMIT_TRANSITION, 3, b"c")))
+
+    assert "ignored by davey" in caplog.text
+
+
+@pytest.mark.parametrize("op", [dave_compat.OP_MLS_ANNOUNCE_COMMIT_TRANSITION, dave_compat.OP_MLS_WELCOME])
+def test_errors_discord_py_would_swallow_are_logged_with_a_traceback(
+    shimmed: None, caplog: pytest.LogCaptureFixture, op: int
+) -> None:
+    ws = make_ws(FakeState(FakeSession(error=ValueError("bad MLS message"))))
+
+    with caplog.at_level(logging.WARNING, logger="musicbot.dave_compat"):
+        asyncio.run(ws.received_binary_message(frame(op, 9, b"x")))
+
+    assert "failed" in caplog.text and "bad MLS message" in caplog.text
+
+
 def test_other_frames_reach_the_real_session_untouched(shimmed: None) -> None:
     session = FakeSession()
     state = FakeState(session)

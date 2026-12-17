@@ -82,15 +82,46 @@ class _TransitionAdapter:
         return getattr(self._session, name)
 
     def process_commit(self, commit: bytes) -> bool:
-        # davey returns False when it ignored the commit (e.g. no group yet): nothing to prepare then.
-        should_prepare = bool(self._session.process_commit(commit))
-        if should_prepare:
-            self._session.prepare_transition(self._transition_id, self._protocol_version)
+        # davey returns False when it ignored the commit (no group yet, or still pending): nothing
+        # to prepare then. Any other failure raises, and discord.py swallows it without a log line.
+        try:
+            should_prepare = bool(self._session.process_commit(commit))
+            log.info(
+                "DAVE commit (transition %s): %s",
+                self._transition_id,
+                "applied" if should_prepare else "ignored by davey (no group yet, or still pending)",
+            )
+            if should_prepare:
+                self._session.prepare_transition(self._transition_id, self._protocol_version)
+        except Exception:
+            log.warning("DAVE commit (transition %s) failed", self._transition_id, exc_info=True)
+            raise
         return should_prepare
 
     def process_welcome(self, *args: Any, **kwargs: Any) -> None:
-        self._session.process_welcome(*args, **kwargs)
-        self._session.prepare_transition(self._transition_id, self._protocol_version)
+        try:
+            self._session.process_welcome(*args, **kwargs)
+            log.info("DAVE welcome (transition %s): applied", self._transition_id)
+            self._session.prepare_transition(self._transition_id, self._protocol_version)
+        except Exception:
+            log.warning("DAVE welcome (transition %s) failed", self._transition_id, exc_info=True)
+            raise
+
+
+# MLS frames besides commit/welcome that are worth a log line while diagnosing a handshake.
+_TRACED_BINARY_OPS = (25, 27)
+
+
+def _log_session_state(when: str, session: Any) -> None:
+    try:
+        log.info(
+            "DAVE session %s: ready=%s can_encrypt=%s",
+            when,
+            getattr(session, "ready", None),
+            getattr(session, "can_encrypt", None),
+        )
+    except Exception:
+        log.debug("Could not read the DAVE session state", exc_info=True)
 
 
 def _wrap_binary_message(original: Any) -> Any:
@@ -103,6 +134,15 @@ def _wrap_binary_message(original: Any) -> Any:
             or len(msg) < 5
             or msg[2] not in (OP_MLS_ANNOUNCE_COMMIT_TRANSITION, OP_MLS_WELCOME)
         ):
+            if len(msg) >= 3 and msg[2] in _TRACED_BINARY_OPS:
+                log.info("DAVE frame op %s received (session %s)", msg[2], "present" if session else "absent")
+                try:
+                    await original(self, msg)
+                except Exception:
+                    log.warning("DAVE frame op %s failed", msg[2], exc_info=True)
+                    raise
+                _log_session_state(f"after op {msg[2]}", state.dave_session)
+                return
             await original(self, msg)
             return
         transition_id = struct.unpack_from(">H", msg, 3)[0]
@@ -114,6 +154,7 @@ def _wrap_binary_message(original: Any) -> Any:
             # Put the real session back, unless discord.py replaced it with a different one meanwhile.
             if state.dave_session is adapter:
                 state.dave_session = session
+        _log_session_state(f"after op {msg[2]} (transition {transition_id})", state.dave_session)
 
     return received_binary_message
 
@@ -128,8 +169,14 @@ def _wrap_json_message(original: Any) -> Any:
                 try:
                     if op == OP_PREPARE_TRANSITION:
                         session.prepare_transition(int(data["transition_id"]), int(data["protocol_version"]))
+                        log.info("DAVE prepare_transition(%s) from the gateway", data["transition_id"])
                     else:
-                        session.execute_transition(int(data["transition_id"]))
+                        executed = session.execute_transition(int(data["transition_id"]))
+                        log.info(
+                            "DAVE execute_transition(%s) from the gateway -> %s",
+                            data["transition_id"],
+                            executed,
+                        )
                 except Exception:
                     log.exception("DAVE transition (op %s) failed in davey", op)
         await original(self, msg)
@@ -146,10 +193,12 @@ def check_dave_ready(state: Any) -> bool:
         if voice_client is None or not voice_client.is_connected():
             return True  # already left; nothing to complain about
         if state.can_encrypt:
+            log.info("DAVE session can encrypt: end-to-end encrypted voice is active.")
             return True
     except Exception:
         log.debug("Could not inspect the DAVE session state", exc_info=True)
         return True
+    _log_session_state("at the watchdog check", getattr(state, "dave_session", None))
     log.warning(
         "Voice end-to-end encryption (DAVE v%s) is not ready %.0fs after joining. The bot will "
         "appear to play, but audio is sent unencrypted and Discord drops it: nobody will hear "
