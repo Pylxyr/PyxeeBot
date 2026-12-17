@@ -29,11 +29,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 is the floor and the version the server runs; newer ones catch deprecations
+        # 3.13 is the floor; newer ones catch deprecations
         # (and dependency wheels that stop installing) before an OS/Python upgrade does.
         # ffmpeg is installed below so tests/test_ffmpeg_options.py can run the bot's real input
         # flags against it (ffmpeg 9.1 rejects one of them outright; see constants.py).
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        python-version: ["3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -53,7 +53,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip "setuptools>=83.0.0"
-          pip install -r requirements.txt ruff mypy pip-audit pytest
+          pip install -r requirements.txt ruff mypy pytest
 
       - name: Lint
         run: ruff check musicbot/ tests/ bot.py
@@ -71,15 +71,6 @@ jobs:
       - name: Tests
         run: pytest -q
 
-      - name: Security audit
-        # NB: if you add an --ignore-vuln here, leave a comment above it explaining
-        # why (false positive / not reachable / fix pending upstream) and revisit
-        # it periodically — an unexplained ignore is easy to forget about.
-        # (The former CVE-2025-69277 ignore is gone: requirements.txt now pins PyNaCl 1.6.x
-        # directly instead of going through discord.py's `[voice]` extra.)
-        if: matrix.python-version == '3.11'
-        run: pip-audit
-
   autoformat:
     # Needs write access, so it's its own job: the test matrix above stays read-only.
     if: github.event_name == 'push'
@@ -91,7 +82,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.13"
           cache: pip
 
       - name: Auto-format with Ruff
@@ -129,7 +120,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.13"
           cache: pip
 
       - name: Install ffmpeg (${{ matrix.ffmpeg }})

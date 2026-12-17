@@ -8,7 +8,7 @@
 
 Stream from YouTube · Last.fm curation · Live controls
 
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3572A5?style=flat-square&logo=python&logoColor=white)](https://python.org)
+[![Python](https://img.shields.io/badge/Python-3.13%2B-3572A5?style=flat-square&logo=python&logoColor=white)](https://python.org)
 [![discord.py](https://img.shields.io/badge/discord.py-2.7.1-5865F2?style=flat-square&logo=discord&logoColor=white)](https://github.com/Rapptz/discord.py)
 [![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.12.12-CC0000?style=flat-square&logo=youtube&logoColor=white)](https://github.com/yt-dlp/yt-dlp)
 [![License](https://img.shields.io/badge/License-MIT-64748b?style=flat-square)](LICENSE)
@@ -38,7 +38,7 @@ That's it. `!commands` opens the in-Discord help menu, and the full list is in t
 
 ## Run your own
 
-You need Python 3.11+, FFmpeg and a Discord bot token with the **Message Content** intent enabled. On a fresh Ubuntu or Debian VPS, one script installs everything, asks for your token, prints the invite link and starts the bot:
+You need Python 3.13+, FFmpeg and a Discord bot token with the **Message Content** intent enabled. On a fresh Ubuntu or Debian VPS, one script installs everything, asks for your token, prints the invite link and starts the bot:
 
 ```bash
 git clone https://github.com/Pylxyr/PyxeeBot.git ~/musicbot

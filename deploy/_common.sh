@@ -370,8 +370,8 @@ run_setup() {
     error "Python runtime '${PYTHON_BIN}' is not installed. Set PYTHON_BIN to an available interpreter."
     exit 1
   fi
-  if ! "${PYTHON_BIN}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
-    error "Python 3.11 or newer is required. '${PYTHON_BIN}' does not meet that requirement."
+  if ! "${PYTHON_BIN}" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 13) else 1)'; then
+    error "Python 3.13 or newer is required. '${PYTHON_BIN}' does not meet that requirement."
     exit 1
   fi
 

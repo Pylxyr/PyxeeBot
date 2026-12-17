@@ -4,7 +4,7 @@ Everything you need to get PyxeeBot running on your own server.
 
 ## Requirements
 
-- Python 3.11+
+- Python 3.13+
 - FFmpeg on `PATH`
 - A Discord bot token, with the **Message Content** privileged intent enabled in the Developer Portal
 - A JS runtime for yt-dlp (Deno) — installed automatically by the setup scripts
