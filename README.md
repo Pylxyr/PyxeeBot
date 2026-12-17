@@ -192,7 +192,7 @@ Settings are read from `.env`; every value except `DISCORD_TOKEN` has a default.
 | `YTDLP_CURATION_CONCURRENCY` | `3` | Concurrent per-guild resolutions during `!vibe` / `!vibe-load` |
 | `YTDLP_SEARCH_RESULTS` | `5` | Raw candidates fetched per search as a safety margin against malformed entries; the first valid one is used |
 | `YTDLP_RESOLVE_CACHE_SIZE` | `128` | Maximum cached stream URL entries |
-| `YTDLP_RESOLVE_CACHE_TTL_SECONDS` | `1800` | Stream URL cache TTL (30 min) |
+| `YTDLP_RESOLVE_CACHE_TTL_SECONDS` | `1800` | Stream URL cache TTL (30 min); capped at 4 hours, when stream URLs are refreshed anyway |
 | `YTDLP_EXTRACT_TIMEOUT_SECONDS` | `45` | Per-extraction timeout |
 | `YTDLP_SOCKET_TIMEOUT` | `15` | yt-dlp socket timeout |
 | `NEAR_END_PREFETCH_SECONDS` | `30` | Trigger stream URL refresh this many seconds before track end |
@@ -284,11 +284,14 @@ Default prefix is `!` (change per server with `!setprefix`). "DJ" means the conf
 | `!dj` | — | Show the current DJ role |
 | `!stay` | — | Toggle 24/7 mode — bot stays connected when the queue empties (Manage Server) |
 | `!autoplay` | — | Toggle per-server autoplay — queues a similar track when the queue empties (Manage Server) |
+| `!mentions` | — | Toggle whether requester tags ping the user or show a display name (Manage Server) |
+| `!linkpreviews` | `preview`, `previews` | Toggle Discord's native YouTube preview on queue confirmations (Manage Server) |
 | `!stats` | — | Show bot process stats: versions, guild count, voice connections, RSS, latency (owner only) |
+| `!sync` | — | Push slash commands to Discord (global sync) (owner only) |
 | `!refreshcookies` | — | Replace the yt-dlp cookies file by DM; the new file is live-tested and rolled back on failure (owner only) |
 | `!ping` | — | Check gateway latency |
 | `!privacy` | — | Show what the bot stores about you and for how long |
-| `!forgetme` | `confirm` | Erase your play history and detach your ID from queued tracks and playlists you created, on every server |
+| `!forgetme confirm` | — | Erase your play history and detach your ID from queued tracks and playlists you created, on every server. Without `confirm` it only explains what would be deleted |
 | `!commands` | `cmds` | Open the command help menu |
 
 ---
@@ -297,7 +300,7 @@ Default prefix is `!` (change per server with `!setprefix`). "DJ" means the conf
 
 - **Private addresses are blocked.** Any `http(s)` URL — user-supplied, taken from a playlist, or returned by yt-dlp as a stream URL — must resolve only to public addresses, so users can't aim the bot at `localhost`, your LAN or cloud metadata endpoints. Set `ALLOW_PRIVATE_URLS=true` only if you need to play from a LAN stream server. Redirects followed inside yt-dlp/ffmpeg and DNS rebinding are not covered by this check — the network egress filter below is what covers them. The check is scheme-aware: `ftp://` and other non-http(s) schemes are refused outright.
 - **Mentions are restricted.** The bot can mention users (for the opt-in requester tags) but never `@everyone`, `@here` or roles, so a track title can't ping a server.
-- **Owner-only commands** (`!stats`, `!refreshcookies`) are limited to `BOT_OWNERS` and the application/team owners.
+- **Owner-only commands** (`!stats`, `!sync`, `!refreshcookies`) are limited to `BOT_OWNERS` and the application/team owners.
 - **Cookies.** `!refreshcookies` takes a Netscape cookies file by DM, tests it with a live extraction, and rolls back (or removes the new file if there was none) when the test fails. `cookies.txt*` is git-ignored. Cookies are login credentials and the attachment stays on Discord's servers, so use a throwaway account and delete the upload afterwards — or copy the file to the server over SSH instead.
 - **Secrets.** `.env` is git-ignored and created `chmod 600` by the setup scripts. The bot token and Last.fm key are removed from the process environment after startup, so ffmpeg and Deno (which parse untrusted input) don't inherit them, and they never appear in `repr(settings)`. `data/`, `logs/` and the cache are created `0700`, and the unit sets `UMask=0077`.
 - **systemd sandbox.** The unit runs with no capabilities, a read-only home, `~/.ssh` and common cloud-credential directories hidden, a syscall filter, private `/dev`, restricted address families and namespaces (`systemd-analyze security --offline` exposure 3.8 → 1.7).
