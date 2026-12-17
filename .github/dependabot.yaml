@@ -8,6 +8,11 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # davey >= 0.2 needs prepare_transition()/execute_transition(), which discord.py 2.7.1 never
+      # calls: voice joins but is silent. See requirements.txt and tests/test_davey_compat.py.
+      - dependency-name: davey
+        versions: [">=0.2.0"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
