@@ -20,5 +20,5 @@ davey==0.1.7
 # (PYSEC-2026-4403..4406) for a few microseconds saved per event. discord.py falls back to json.
 zstandard==0.26.0; python_version < "3.14"
 yt-dlp[default,curl-cffi]==2026.12.12
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 aiosqlite==0.22.1
